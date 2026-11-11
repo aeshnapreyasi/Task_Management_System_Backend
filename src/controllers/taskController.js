@@ -5,14 +5,20 @@ const {
   updateTaskById,
   deleteTaskById,
   updateTaskStatus,
+  getTaskCountByProject,
 } = require("../services/taskService");
+const {
+  getCachedData,
+  setCachedData,
+  deleteCachedData,
+  deleteDashboardAnalyticsCache,
+} = require("../../utils/cache");
 
 // controller for creating a task
 
 async function createTaskController(req, res) {
   try {
-    // only managers can create tasks
-
+    // Only managers can create tasks
     if (req.userRole !== "MANAGER") {
       return res.status(403).json({
         success: false,
@@ -20,9 +26,11 @@ async function createTaskController(req, res) {
       });
     }
 
-    const { projectId, title, description, priority, dueDate } = req.body;
+    // Get task details from request body
+    const { projectId, employeeId, title, description, priority, dueDate } =
+      req.body;
 
-    // now we will validate project id
+    // Validate project ID
     if (typeof projectId !== "string" || !projectId.trim()) {
       return res.status(400).json({
         success: false,
@@ -30,7 +38,15 @@ async function createTaskController(req, res) {
       });
     }
 
-    // now we will validate task title
+    // Every task must be assigned to an employee
+    if (typeof employeeId !== "string" || !employeeId.trim()) {
+      return res.status(400).json({
+        success: false,
+        message: "Please select an employee for this task",
+      });
+    }
+
+    // Validate task title
     if (typeof title !== "string" || !title.trim()) {
       return res.status(400).json({
         success: false,
@@ -38,7 +54,7 @@ async function createTaskController(req, res) {
       });
     }
 
-    // now we will validate description
+    // Validate description
     if (
       description !== undefined &&
       description !== null &&
@@ -50,17 +66,17 @@ async function createTaskController(req, res) {
       });
     }
 
-    // validating priority
-    const allowedPriorites = ["LOW", "MEDIUM", "HIGH"];
+    // Validate priority
+    const allowedPriorities = ["LOW", "MEDIUM", "HIGH"];
 
-    if (priority !== undefined && !allowedPriorites.includes(priority)) {
+    if (priority !== undefined && !allowedPriorities.includes(priority)) {
       return res.status(400).json({
         success: false,
         message: "Priority must be LOW, MEDIUM or HIGH",
       });
     }
 
-    // validating due date
+    // Validate due date
     if (dueDate !== undefined && dueDate !== null) {
       if (
         typeof dueDate !== "string" ||
@@ -73,16 +89,28 @@ async function createTaskController(req, res) {
         });
       }
     }
-    console.log("incoming task data", req.body);
+
+    // console.log("Incoming task data:", req.body);
+
+    // IMPORTANT: Arguments must match the order in taskService.js
     const task = await createTask(
-      projectId.trim(), // remove the extra space of id
-      title.trim(), // to remove the extra space of title
-      description?.trim() || null, // return null if the description is empty
-      priority, //set only Low, medium and high
+      projectId.trim(),
+      employeeId.trim(),
+      title.trim(),
+      description?.trim() || null,
+      priority,
       dueDate,
     );
 
-    console.log("Task is:", task);
+    //invalidating the cached task summary for this user and role since a new task has been created, or any task updated
+    await deleteCachedData(
+      `task-summary:MANAGER:${req.userId}:${req.userRole}`,
+    );
+    await deleteCachedData(`task-summary:EMPLOYEE:${employeeId.trim()}`);
+    await deleteDashboardAnalyticsCache("MANAGER", req.userId);
+    await deleteDashboardAnalyticsCache("EMPLOYEE", employeeId.trim());
+
+    console.log("Task created:", task);
 
     return res.status(201).json({
       success: true,
@@ -90,6 +118,14 @@ async function createTaskController(req, res) {
       task,
     });
   } catch (error) {
+    // Employee must be assigned to the selected project
+    if (error.message === "Employee is not assigned to this project") {
+      return res.status(400).json({
+        success: false,
+        message: error.message,
+      });
+    }
+
     if (error.message === "Project not found") {
       return res.status(404).json({
         success: false,
@@ -115,7 +151,8 @@ async function getTasksController(req, res) {
 
     // fetching tasks according to the user's role
     const projectId = req.query.projectId;
-    const tasks = await getTasks(userId, userRole, projectId); 
+    const tasks = await getTasks(userId, userRole, projectId);
+    console.log({ userId, userRole, projectId });
 
     //sending the fetched tasks to the client
     return res.status(200).json({
@@ -180,7 +217,8 @@ async function updateTaskByIdController(req, res) {
 
     //read task id from url and update the fields from requested body
     const { id } = req.params;
-    const { title, description, priority, status, dueDate } = req.body;
+    const { title, description, priority, status, dueDate, employeeId } =
+      req.body;
 
     const data = {};
 
@@ -227,6 +265,8 @@ async function updateTaskByIdController(req, res) {
         });
       }
 
+      data.status = status;
+
       //Record when the task is completed, clear the data if reopened
       data.completedAt = status === "COMPLETED" ? new Date() : null;
     }
@@ -253,11 +293,21 @@ async function updateTaskByIdController(req, res) {
         message: "Provide at least one field to update",
       });
     }
+    if (employeeId !== undefined) {
+      if (typeof employeeId !== "string" || !employeeId.trim()) {
+        return res.status(400).json({
+          success: false,
+          message: "Please select a valid employee",
+        });
+      }
+      data.userId = employeeId.trim();
+    }
 
     // checking before updating that task is present inside the project
+
     const existingTask = await getTaskById(id, req.userId, req.userRole);
 
-    if (!existingTask) {
+     if (!existingTask) {
       return res.status(400).json({
         success: false,
         message: "Task not found",
@@ -266,6 +316,21 @@ async function updateTaskByIdController(req, res) {
 
     // Save the changes to the database after updation
     const updateTask = await updateTaskById(id, data);
+
+    if (!updateTask) {
+      return res.status(404).json({
+        success: false,
+        message: "Task not found",
+      });
+    }
+
+    // Invalidate task summary caches only after the update succeeds
+    await deleteCachedData(`task-summary:MANAGER:${req.userRole}:${req.userId}`);
+    await deleteCachedData(`task-summary:EMPLOYEE:${existingTask.userId}`);
+    await deleteCachedData(`task-summary:EMPLOYEE:${updateTask.userId}`);
+    await deleteDashboardAnalyticsCache("MANAGER", req.userId);
+    await deleteDashboardAnalyticsCache("EMPLOYEE", existingTask.userId);
+    await deleteDashboardAnalyticsCache("EMPLOYEE", updateTask.userId);
 
     return res.status(200).json({
       success: true,
@@ -309,6 +374,13 @@ async function deleteTaskByIdController(req, res) {
 
     // Delete the task from the database
     await deleteTaskById(id);
+    //Invalidate manager's task summary cache
+    await deleteCachedData(`task-summary:MANAGER:${req.userRole}:${req.userId}`);
+
+    //Invalidate the assigned employee's task summary cache
+    await deleteCachedData(`task-summary:EMPLOYEE:${existingTask.userId}`);
+    await deleteDashboardAnalyticsCache("MANAGER", req.userId);
+    await deleteDashboardAnalyticsCache("EMPLOYEE", existingTask.userId);
 
     return res.status(200).json({
       success: true,
@@ -351,6 +423,17 @@ async function updateTaskStatusController(req, res) {
         message: "Task not found or not assigned to you",
       });
     }
+    // task status has been updated successfully, now invalidating the cached task summary for this employee and manager since the status has changed
+    // invalidate employee's task summary cache since the status has changed
+    await deleteCachedData(`task-summary:EMPLOYEE:${req.userId}`);
+
+    //invalidate manager's task summary cache since the status has changed
+    await deleteCachedData(`task-summary:MANAGER:${updatedTask.project.createdById}`);
+    await deleteDashboardAnalyticsCache("EMPLOYEE", req.userId);
+    await deleteDashboardAnalyticsCache(
+      "MANAGER",
+      updatedTask.project.createdById,
+    );
 
     return res.status(200).json({
       success: true,
@@ -362,12 +445,54 @@ async function updateTaskStatusController(req, res) {
   }
 }
 
+//implementing cache-aside in the getTaskSummaryController function to reduce the number of calls to the database and improve performance
+
+async function getTaskSummaryController(req, res) {
+  try {
+    const userId = req.userId;
+    const userRole = req.userRole;
+
+    // create a unique cache key based on userId and userRole
+    const cacheKey = `task-summary:${userRole}:${userId}`;
+
+    // check if the summary is already in redis or not
+    const cachedCounts = await getCachedData(cacheKey);
+
+    //if data exists, return cached result
+    if (cachedCounts !== null) {
+      return res.status(200).json({
+        success: true,
+        source: "cache",
+        counts: cachedCounts,
+      });
+    }
+    // if cached data is not found, fetch the summary from the database
+    const counts = await getTaskCountByProject(userId, userRole);
+
+    // store the fetched results in redis
+    await setCachedData(cacheKey, counts);
+    console.log("counts======", counts);
+
+    return res.status(200).json({
+      success: true,
+      source: "database",
+      counts,
+    });
+  } catch (error) {
+    console.error("Error in fetching the task summary:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to fetch task summary",
+    });
+  }
+}
 module.exports = {
   createTaskController,
   getTasksController,
   getTaskByIdController,
   updateTaskByIdController,
-  updateTaskByIdController,
   deleteTaskByIdController,
   updateTaskStatusController,
+  getTaskSummaryController,
 };

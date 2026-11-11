@@ -3,26 +3,47 @@ const { PrismaClient } = require("@prisma/client");
 const prisma = new PrismaClient();
 
 //creating a task for an existing project
-async function createTask(projectId, title, description, priority, dueDate) {
-  // first we have to find the project and its assigned employee
+async function createTask(
+  projectId,
+  employeeId,
+  title,
+  description,
+  priority,
+  dueDate,
+) {
+  // 1. Find the project and check its employee assignments
   const project = await prisma.project.findUnique({
-    where: {
-      id: projectId,
-    },
+    where: { id: projectId },
     select: {
       id: true,
-      userId: true,
+      assignments: {
+        select: {
+          userId: true,
+        },
+      },
     },
   });
 
   if (!project) {
     throw new Error("Project not found");
   }
+  // 2. Ensure the selected employee belongs to this project
+  const isAssigned = project.assignments.some(
+    (assignment) => assignment.userId === employeeId,
+  );
 
-  // Save the task against the project's assigne employee
+  console.log("Task projectId:", projectId);
+  console.log("Task employeeId:", employeeId);
+  console.log("Project assignments:", project.assignments);
+
+  if (!isAssigned) {
+    throw new Error("Employee is not assigned to this project");
+  }
+
+  // 3. Save the task against the selected employee
   return prisma.task.create({
     data: {
-      userId: project.userId,
+      userId: employeeId,
       projectId: project.id,
       title,
       description: description || null,
@@ -34,21 +55,27 @@ async function createTask(projectId, title, description, priority, dueDate) {
 
 //fetching tasks based on the user's role
 async function getTasks(userId, userRole, projectId) {
-  // manager can see all tasks
-  // employee can only see task that is assigned to them
   const whereCondition = {
-  ...(userRole === "MANAGER" ? {} : { userId: userId }),
-  ...(projectId ? { projectId } : {}),
+    ...(userRole === "MANAGER"
+      ? { project: { is: { createdById: userId } } }
+      : { userId }),
+    ...(projectId ? { projectId } : {}),
   };
-
 
   return prisma.task.findMany({
     where: whereCondition,
 
     //Include the project name with each task
     include: {
+      user: {
+        select: {
+          name: true,
+          email: true,
+        },
+      },
       project: {
         select: {
+          id: true,
           name: true,
         },
       },
@@ -71,9 +98,17 @@ async function getTaskById(taskId, userId, userRole) {
 
     // Include project details with the task
     include: {
-      project: {
+      user: {
         select: {
           name: true,
+          email: true,
+        },
+      },
+      project: {
+        select: {
+          id: true,
+          name: true,
+          createdById: true,
         },
       },
     },
@@ -84,59 +119,143 @@ async function getTaskById(taskId, userId, userRole) {
     return null;
   }
 
-  // Employees can only view tasks assigned to them
+  const { project, ...taskDetails } = task;
+
+  // Managers can only access tasks from projects they created.
+  if (userRole === "MANAGER" && project.createdById !== userId) {
+    return null;
+  }
+
+  // Employees can only view tasks assigned to them.
   if (userRole !== "MANAGER" && task.userId !== userId) {
     return null;
   }
 
   //Managers can view any task, employees can view their own task
-  return task;
+  return taskDetails;
 }
 
 // updating task
 async function updateTaskById(taskId, data) {
-  //update the task fields provided in data
+  const { userId, ...taskFields } = data;
+
+  if (userId !== undefined) {
+    const task = await prisma.task.findUnique({
+      where: { id: taskId },
+      select: { projectId: true },
+    });
+
+    if (!task) {
+      return null;
+    }
+
+    const assignment = await prisma.projectAssignment.findUnique({
+      where: {
+        projectId_userId: {
+          projectId: task.projectId,
+          userId,
+        },
+      },
+      select: {
+        user: {
+          select: { role: true },
+        },
+      },
+    });
+
+    if (!assignment || assignment.user.role !== "EMPLOYEE") {
+      throw new Error("Employee is not assigned to this project");
+    }
+  }
+
   return prisma.task.update({
-    where: {
-      id: taskId, // finding the task using its unique id
-    },
+    where: { id: taskId },
     data: {
-      ...data, // applying only the fields passed by the controller
+      ...taskFields,
+      ...(userId !== undefined ? { userId } : {}),
     },
   });
 }
 
 //giving the functionality to employee to update their status as todo, inprogress or completed
 async function updateTaskStatus(taskId, userId, status) {
-  //finding the task and verify it belongs to this employee
-  const task = await prisma.task.findFirst({ // matching the taskId and emp id
+  // Finding the task and verifying it belongs to this employee
+  const task = await prisma.task.findFirst({
     where: {
       id: taskId,
       userId: userId,
     },
+    include: {
+      project: {
+        select: {
+          createdById: true,
+        },
+      },
+    },
   });
 
-  // stop if the task doesn't exist or isn't assinged to this employee
-  if(!task){
+  // Stop if the task doesn't exist or isn't assigned to this employee
+  if (!task) {
     return null;
   }
 
-  //updating only the status and completion timestamp 
+  // Updating status and completion timestamp
   return prisma.task.update({
-    where: {id: taskId},
+    where: { id: taskId },
     data: {
       status: status,
-      completedAt: status === "COMPLETED" ? new Date(): null,
+      completedAt: status === "COMPLETED" ? new Date() : null,
+    },
+    include: {
+      project: {
+        select: {
+          createdById: true,
+        },
+      },
     },
   });
 }
-
 
 async function deleteTaskById(taskId) {
   // deleting the task whose ID matches the given ID
   return prisma.task.delete({
     where: { id: taskId },
   });
+}
+
+async function getTaskCountByProject(userId, userRole) {
+  const projectCondition =
+    userRole === "MANAGER"
+      ? { createdById: userId }
+      : { assignments: { some: { userId } } };
+
+  const taskCounts = await prisma.task.groupBy({
+    by: ["projectId", "status"],
+    where: {
+      project: projectCondition,
+    },
+    _count: {
+      _all: true,
+    },
+  });
+
+  const counts = {};
+
+  for (task of taskCounts) {
+    if (!counts[task.projectId]) {
+      counts[task.projectId] = {
+        total: 0,
+        completed: 0,
+      };
+    }
+
+    counts[task.projectId].total += task._count._all;
+
+    if (task.status === "COMPLETED") {
+      counts[task.projectId].completed += task._count._all;
+    }
+  }
+  return counts;
 }
 
 module.exports = {
@@ -146,4 +265,5 @@ module.exports = {
   updateTaskById,
   deleteTaskById,
   updateTaskStatus,
+  getTaskCountByProject,
 };
