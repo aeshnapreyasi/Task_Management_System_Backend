@@ -8,15 +8,21 @@ const prisma = new PrismaClient();
 const ANALYTICS_WINDOW_DAYS = 30;
 
 function getProjectScope(userId, userRole) {
+  if (userRole === "ADMIN"){
+    return { deletedAt: null }; //showing active projects to the admin
+  }
   return userRole === "MANAGER"
-    ? { createdById: userId }
-    : { assignments: { some: { userId } } };
+    ? { managerId: userId, deletedAt: null }
+    : { assignments: { some: { userId } }, deletedAt: null };
 }
 
 function getTaskScope(userId, userRole) {
+  if ( userRole === "ADMIN") {
+    return { project: { is: { deletedAt: null } } };
+  }
   return userRole === "MANAGER"
-    ? { project: { is: { createdById: userId } } }
-    : { userId };
+    ? { project: { is: { managerId: userId, deletedAt: null } } }
+    : { userId, project: { is: { deletedAt: null } } };
 }
 
 function createDailyBuckets() {
@@ -43,7 +49,8 @@ function createDailyBuckets() {
 }
 
 async function getDashboardAnalytics(userId, userRole) {
-  const cacheKey = `dashboard-analytics:${userRole}:${userId}`;
+  const cacheUserId = userRole === "ADMIN" ? "global" : userId;
+  const cacheKey = `dashboard-analytics:v3:${userRole}:${cacheUserId}`;
   const cachedAnalytics = await getCachedData(cacheKey);
 
   if (cachedAnalytics !== null) {
@@ -53,8 +60,16 @@ async function getDashboardAnalytics(userId, userRole) {
   const projectWhere = getProjectScope(userId, userRole);
   const taskWhere = getTaskScope(userId, userRole);
   const { buckets, startDate } = createDailyBuckets();
+  const startOfToday = new Date();
+  startOfToday.setHours(0, 0, 0, 0);
 
-  const [totalProjects, projects, taskGroups, recentTasks] = await Promise.all([
+  const [
+    totalProjects,
+    projects,
+    taskGroups,
+    overdueTasks,
+    recentTasks,
+  ] = await Promise.all([
     prisma.project.count({ where: projectWhere }),
     prisma.project.findMany({
       where: projectWhere,
@@ -63,6 +78,12 @@ async function getDashboardAnalytics(userId, userRole) {
         name: true,
         status: true,
         createdAt: true,
+        creator: {
+          select: {
+            id: true,
+            name: true,
+          },
+        },
       },
       orderBy: { createdAt: "desc" },
       take: 5,
@@ -71,6 +92,13 @@ async function getDashboardAnalytics(userId, userRole) {
       by: ["projectId", "status"],
       where: taskWhere,
       _count: { _all: true },
+    }),
+    prisma.task.count({
+      where: {
+        ...taskWhere,
+        dueDate: { lt: startOfToday },
+        status: { not: "COMPLETED" },
+      },
     }),
     prisma.task.findMany({
       where: {
@@ -89,6 +117,7 @@ async function getDashboardAnalytics(userId, userRole) {
     completedTasks: 0,
     inProgressTasks: 0,
     pendingTasks: 0,
+    overdueTasks,
   };
   const projectCounts = new Map();
 

@@ -21,6 +21,7 @@ enum TaskPriority {
 }
 
 enum Role {
+  ADMIN 
   MANAGER
   EMPLOYEE
 }
@@ -30,6 +31,7 @@ enum ProjectStatus {
   ACTIVE
   COMPLETED
 }
+
 
 model User {
   id           String   @id @default(uuid()) @db.Uuid
@@ -41,12 +43,38 @@ model User {
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+  deletedAt DateTime?
+
+  // Managers assigned to this employee
+  managerAssignments ManagerEmployee[] @relation("EmployeeAssignments")
+
+  //  Employees assigned to this manager
+  employeeAssignments ManagerEmployee[] @relation("ManagerAssignments")
 
   projectAssignments ProjectAssignment[]
-  tasks              Task[]
 
-  // Projects created by this manager
+  tasks          Task[] @relation("TaskAssignee")
+  completedTasks Task[] @relation("TaskCompletedBy")
+
   createdProjects Project[] @relation("ProjectCreator")
+  managedProjects Project[] @relation("ProjectManager")
+
+  passwordResetChallenge PasswordResetChallenge?
+}
+
+model ManagerEmployee {
+  id         String   @id @default(uuid()) @db.Uuid
+  managerId  String   @db.Uuid
+  employeeId String   @db.Uuid
+  createdAt  DateTime @default(now())
+
+  manager User @relation("ManagerAssignments", fields: [managerId], references: [id], onDelete: Cascade)
+
+  employee User @relation("EmployeeAssignments", fields: [employeeId], references: [id], onDelete: Cascade)
+
+  @@unique([managerId, employeeId])
+  @@index([managerId])
+  @@index([employeeId])
 }
 
 model Project {
@@ -55,11 +83,17 @@ model Project {
   description String?  @db.Text
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
+  deletedAt   DateTime?
 
   // Temporarily optional for existing projects
   createdById String @db.Uuid
 
   creator User @relation("ProjectCreator", fields: [createdById], references: [id], onDelete: Restrict)
+
+  //manager responsible for handling this project 
+  managerId String? @db.Uuid
+
+  manager User? @relation("ProjectManager", fields: [managerId], references: [id], onDelete: Restrict)
 
   //Store the current status of the project 
   status ProjectStatus @default(PLANNED)
@@ -83,7 +117,7 @@ model ProjectAssignment {
 
 model Task {
   id          String       @id @default(uuid()) @db.Uuid
-  userId      String       @db.Uuid
+  userId      String?       @db.Uuid
   projectId   String       @db.Uuid
   title       String       @db.VarChar(200)
   description String?
@@ -91,14 +125,38 @@ model Task {
   priority    TaskPriority @default(MEDIUM)
   dueDate     DateTime?
   completedAt DateTime?
+
+  completedById   String? @db.Uuid
+  completedByName String? @db.VarChar(100)
+
   createdAt   DateTime     @default(now())
   updatedAt   DateTime     @updatedAt
+  deletedAt   DateTime?
 
-  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
-  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  user          User?    @relation("TaskAssignee", fields: [userId], references: [id], onDelete: SetNull)
+  completedBy   User?    @relation("TaskCompletedBy", fields: [completedById], references: [id], onDelete: SetNull)
+  project       Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
 
   @@index([userId])
   @@index([projectId])
   @@index([userId, status])
   @@index([userId, priority])
+  @@index([completedById])
+}
+
+model PasswordResetChallenge {
+  id                  String    @id @default(uuid()) @db.Uuid
+  userId              String    @unique @db.Uuid
+  otpHash             String?   @db.Text
+  otpExpiresAt        DateTime?
+  failedAttempts      Int       @default(0)
+  resendAvailableAt   DateTime
+  verifiedAt          DateTime?
+  resetTokenHash      String?   @unique @db.Text
+  resetTokenExpiresAt DateTime?
+  createdAt           DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([otpExpiresAt])
 }

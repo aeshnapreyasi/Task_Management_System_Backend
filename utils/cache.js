@@ -44,7 +44,7 @@ async function deleteCachedData(key) {
 }
 
 async function deleteDashboardAnalyticsCache(userRole, userId) {
-  return deleteCachedData(`dashboard-analytics:${userRole}:${userId}`);
+  return deleteCachedData(`dashboard-analytics:v3:${userRole}:${userId}`);
 }
 
 module.exports = {

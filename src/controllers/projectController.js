@@ -2,21 +2,44 @@ const {
   getUserProjects,
   createProject,
   isEmployee,
+  isManager,
   viewProjectById,
   updateProjectById,
-  deleteProjectById,
+  softDeleteProjectById,
+  getDeletedProjects,
+  restoreProjectById,
+  hardDeleteProjectById,
   getAllEmployees,
   getProjectAnalytics,
 } = require("../services/projectService");
 
 // Get projects according to the logged-in user's role
 async function listProjects(req, res) {
+  const { search, sortBy } = req.query;
+  const page = Number(req.query.page) || 1;
+  const limit = 10;
+
   try {
-    const projects = await getUserProjects(req.userId, req.userRole);
+    const { projects, totalProjects } = await getUserProjects(
+      req.userId,
+      req.userRole,
+      search,
+      sortBy,
+      page,
+      limit,
+    );
+
+    const totalPages = Math.ceil(totalProjects / limit);
 
     return res.status(200).json({
       success: true,
       projects,
+      pagination: {
+        currentPage: page,
+        limit,
+        totalProjects,
+        totalPages,
+      },
     });
   } catch (error) {
     console.error("List projects error:", error);
@@ -52,7 +75,12 @@ async function getProjectAnalyticsController(req, res) {
 async function createProjectController(req, res) {
   try {
     // Get project details and selected employee IDs from the request
-    const { name, description, employeeIds } = req.body;
+    const {
+      name,
+      description,
+      employeeIds,
+      managerId: selectedManagerId,
+    } = req.body;
 
     // Validate project name
     if (typeof name !== "string" || !name.trim()) {
@@ -86,6 +114,30 @@ async function createProjectController(req, res) {
       });
     }
 
+    console.log("Selected Employee IDs:", employeeIds);
+    console.log("Selected Manager ID:", selectedManagerId);
+    console.log("Logged-in User:", req.userId, req.userRole);
+
+    //admin selects a manager, manager is assigned to their own project
+    const managerId = req.userRole === "ADMIN" ? selectedManagerId : req.userId;
+
+    if (typeof managerId !== "string" || !managerId.trim()) {
+      return res.status(400).json({
+        success: false,
+        message: "Select a valid manager",
+      });
+    }
+
+    //verfiy selected manager
+    const validManager = await isManager(managerId);
+
+    if (!validManager) {
+      return res.status(400).json({
+        success: false,
+        message: "Selected manager is invalid",
+      });
+    }
+
     // Remove duplicate employee IDs
     const uniqueEmployeeIds = [...new Set(employeeIds)];
 
@@ -107,16 +159,30 @@ async function createProjectController(req, res) {
       name.trim(),
       description?.trim() || null,
       uniqueEmployeeIds,
+      managerId,
     );
+    console.log("Created Project Assignments:", project.assignments);
+
 
     return res.status(201).json({
       success: true,
       message: "Project created and assigned successfully",
       project,
     });
-  } catch (error) {
-    console.error("Create project error:", error);
+  } catch(error) {
+    console.error("Create Project error:", error);
 
+    // handle duplicate project name
+    if(
+      error.code === "P2002" ||
+      error.message === "A project with this name already exists!" ||
+      error.message === "A project with this name already exists."
+    ) {
+      return res.status(409).json({
+        success: false,
+        message: "A project with this name already exists!",
+      });
+    }
     return res.status(500).json({
       success: false,
       message: "Internal server error",
@@ -158,7 +224,31 @@ async function updateProjectController(req, res) {
     const { id } = req.params;
 
     // Read project fields and employee IDs from the request
-    const { name, description, employeeIds, status } = req.body;
+    const { name, description, employeeIds, status, managerId } = req.body;
+
+    if (managerId !== undefined && req.userRole !== "ADMIN") {
+      return res.status(403).json({
+        success: false,
+        message: "Only admins can reassign the project manager",
+      });
+    }
+
+    if (
+      managerId !== undefined &&
+      (typeof managerId !== "string" || !managerId.trim())
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Manager ID must be a valid ID",
+      });
+    }
+
+    if (managerId !== undefined && !(await isManager(managerId))) {
+      return res.status(400).json({
+        success: false,
+        message: "Selected manager is invalid",
+      });
+    }
 
     //validate project status
     const allowedStatuses = ["PLANNED", "ACTIVE", "COMPLETED"];
@@ -206,6 +296,7 @@ async function updateProjectController(req, res) {
       name === undefined &&
       description === undefined &&
       employeeIds === undefined &&
+      managerId === undefined &&
       status === undefined
     ) {
       return res.status(400).json({
@@ -227,6 +318,10 @@ async function updateProjectController(req, res) {
 
     if (status !== undefined) {
       data.status = status;
+    }
+
+    if (managerId !== undefined) {
+      data.managerId = managerId;
     }
 
     if (employeeIds !== undefined) {
@@ -266,8 +361,19 @@ async function updateProjectController(req, res) {
       message: "Project updated successfully",
       project: updatedProject,
     });
-  } catch (error) {
+  } catch(error) {
     console.error("Update project error:", error);
+
+    //handle duplicate project name
+    if(
+      error.code === "P2002" ||
+      error.message === "A project with this name already exists."
+    ) {
+      return res.status(409).json({
+        success: false,
+        message: "A project with this name already exists."
+      });
+    }
 
     return res.status(500).json({
       success: false,
@@ -281,7 +387,7 @@ async function deleteProjectController(req, res) {
   try {
     const { id } = req.params;
 
-    const result = await deleteProjectById(id);
+    const result = await softDeleteProjectById(id);
 
     if (result.count === 0) {
       return res.status(404).json({
@@ -292,7 +398,7 @@ async function deleteProjectController(req, res) {
 
     return res.status(200).json({
       success: true,
-      message: "Project deleted successfully",
+      message: "Project moved to deleted projects",
     });
   } catch (error) {
     console.error("Delete project error:", error);
@@ -304,10 +410,87 @@ async function deleteProjectController(req, res) {
   }
 }
 
+async function getDeletedProjectsController(req, res) {
+  try {
+    const projects = await getDeletedProjects();
+
+    return res.status(200).json({
+      success: true,
+      projects,
+    });
+  } catch (error) {
+    console.error("Get deleted projects error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to fetch deleted projects",
+    });
+  }
+}
+
+async function restoreProjectController(req, res) {
+  try {
+    const { projectId } = req.params;
+    const result = await restoreProjectById(projectId);
+
+    if (result.count === 0) {
+      return res.status(404).json({
+        success: false,
+        message: "Deleted project not found",
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: "Project restored successfully",
+    });
+  } catch (error) {
+    console.error("Restore project error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to restore project",
+    });
+  }
+}
+
+async function hardDeleteProjectController(req, res) {
+  try {
+    const { projectId } = req.params;
+    const result = await hardDeleteProjectById(projectId);
+
+    if (result.count === 0) {
+      return res.status(404).json({
+        success: false,
+        message: "Deleted project not found",
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: "Project permanently deleted",
+    });
+  } catch (error) {
+    console.error("Hard delete project error:", error);
+
+    if (error.message === "Project must be soft-deleted first.") {
+      return res.status(409).json({
+        success: false,
+        message: error.message,
+      });
+    }
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to permanently delete project",
+    });
+  }
+}
+
 // Get all employees for the manager's employee-selection dropdown
 async function getAllEmployeesController(req, res) {
   try {
-    const employees = await getAllEmployees();
+    const employees = await getAllEmployees(req.userId);
 
     return res.status(200).json({
       success: true,
@@ -329,6 +512,9 @@ module.exports = {
   getProjectDetails,
   updateProjectController,
   deleteProjectController,
+  getDeletedProjectsController,
+  restoreProjectController,
+  hardDeleteProjectController,
   getAllEmployeesController,
   getProjectAnalyticsController,
 };

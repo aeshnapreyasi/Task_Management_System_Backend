@@ -22,12 +22,17 @@ function authenticateToken(req, res, next) {
 
     // const payload = jwt.verify(token, secret);
 
-    const decodeToken = jwt.decode(token, { complete: true });
-    console.log("Decoded JWT:", decodeToken);
+    // const decodeToken = jwt.decode(token, { complete: true });
+    // console.log("Decoded JWT:", decodeToken);
 
-    req.userId = decodeToken.payload.userId;
-    req.userRole = decodeToken.payload.role;
+    // req.userId = decodeToken.payload.userId;
+    // req.userRole = decodeToken.payload.role;
 
+    const payload = jwt.verify(token, secret);
+
+    req.userId = payload.userId;
+    req.userRole = payload.role;
+    
     return next();
   } catch {
     return res.status(401).json({

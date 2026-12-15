@@ -27,7 +27,7 @@ const {
 router.get(
   "/",
   authenticationToken,
-  authorizeRole([Role.EMPLOYEE, Role.MANAGER]),
+  authorizeRole([Role.ADMIN, Role.EMPLOYEE, Role.MANAGER]),
   getTasksController
 );
 
@@ -35,14 +35,14 @@ router.get(
 router.get(
   "/summary",
   authenticationToken,
-  authorizeRole([Role.MANAGER, Role.EMPLOYEE]),
+  authorizeRole([Role.ADMIN, Role.MANAGER, Role.EMPLOYEE]),
   getTaskSummaryController
 );
 
 router.get(
   "/dashboard-analytics",
   authenticationToken,
-  authorizeRole([Role.MANAGER, Role.EMPLOYEE]),
+  authorizeRole([Role.ADMIN, Role.MANAGER, Role.EMPLOYEE]),
   getDashboardAnalyticsController
 );
 
@@ -50,22 +50,22 @@ router.get(
 router.get(
   "/:id",
   authenticationToken,
-  authorizeRole([Role.EMPLOYEE, Role.MANAGER]),
+  authorizeRole([Role.ADMIN, Role.EMPLOYEE, Role.MANAGER]),
   getTaskByIdController
 );
 
 // POST /api/tasks
-// User must be logged in, and only a manager can create a task
-router.post("/", authenticationToken, authorizeRole(Role.MANAGER), createTaskController);
+// User must be logged in, and must be a manager or admin to create a task
+router.post("/", authenticationToken, authorizeRole([Role.ADMIN, Role.MANAGER]), createTaskController);
 
 // api to update task by id, only manager can update the task
-router.put("/:id", authenticationToken, authorizeRole(Role.MANAGER), updateTaskByIdController);
+router.put("/:id", authenticationToken, authorizeRole([Role.ADMIN, Role.MANAGER]), updateTaskByIdController);
 
-//api to delete task by id, only manager can delete the task 
-router.delete("/:id", authenticationToken, authorizeRole(Role.MANAGER), deleteTaskByIdController);
+// API to delete a task; managers and admins are allowed
+router.delete("/:id", authenticationToken, authorizeRole([Role.ADMIN, Role.MANAGER]), deleteTaskByIdController);
 
 //api to allow the logged-in employees to update their assigned task status
-router.patch("/:id/status", authenticationToken, authorizeRole(Role.EMPLOYEE), updateTaskStatusController);
+router.patch("/:id/status", authenticationToken, authorizeRole([Role.ADMIN, Role.EMPLOYEE]), updateTaskStatusController);
 
 
 module.exports = router;

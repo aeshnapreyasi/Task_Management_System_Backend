@@ -14,6 +14,9 @@ const {
   getProjectDetails,
   updateProjectController,
   deleteProjectController,
+  getDeletedProjectsController,
+  restoreProjectController,
+  hardDeleteProjectController,
   getAllEmployeesController,
   getProjectAnalyticsController,
 } = require("../controllers/projectController");
@@ -23,13 +26,13 @@ const {
 router.get(
   "/",
   authenticateToken,
-  authorizeRole([Role.MANAGER, Role.EMPLOYEE]),
+  authorizeRole([Role.ADMIN, Role.MANAGER, Role.EMPLOYEE]),
   listProjects
 );
 
 // POST /api/projects
 // Only a manager can create a project and assign employees
-router.post("/", authenticateToken, authorizeRole(Role.MANAGER), createProject);
+router.post("/", authenticateToken, authorizeRole([Role.ADMIN, Role.MANAGER]), createProject);
 
 // GET /api/projects/employees
 // Fetch employees for the manager's selection dropdown
@@ -44,8 +47,29 @@ router.get(
 router.get(
   "/analytics",
   authenticateToken,
-  authorizeRole(Role.MANAGER, Role.EMPLOYEE),
+  authorizeRole([Role.ADMIN, Role.MANAGER, Role.EMPLOYEE]),
   getProjectAnalyticsController
+);
+
+router.get(
+  "/deleted",
+  authenticateToken,
+  authorizeRole([Role.ADMIN]),
+  getDeletedProjectsController
+);
+
+router.patch(
+  "/restore/:projectId",
+  authenticateToken,
+  authorizeRole([Role.ADMIN]),
+  restoreProjectController
+);
+
+router.delete(
+  "/hard-delete/:projectId",
+  authenticateToken,
+  authorizeRole([Role.ADMIN]),
+  hardDeleteProjectController
 );
 
 // GET /api/projects/:id
@@ -53,7 +77,7 @@ router.get(
 router.get(
   "/:id",
   authenticateToken,
-  authorizeRole([Role.EMPLOYEE, Role.MANAGER]),
+  authorizeRole([Role.ADMIN, Role.EMPLOYEE, Role.MANAGER]),
   getProjectDetails
 );
 
@@ -64,16 +88,16 @@ router.get(
 router.put(
   "/:id",
   authenticateToken,
-  authorizeRole(Role.MANAGER),
+  authorizeRole([Role.ADMIN, Role.MANAGER]),
   updateProjectController
 );
 
 // DELETE /api/projects/:id
-// Only a manager can delete a project
+// Managers and admins can soft-delete a project
 router.delete(
   "/:id",
   authenticateToken,
-  authorizeRole(Role.MANAGER),
+  authorizeRole([Role.ADMIN,Role.MANAGER]),
   deleteProjectController
 );
 

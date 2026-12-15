@@ -18,11 +18,11 @@ const {
 
 async function createTaskController(req, res) {
   try {
-    // Only managers can create tasks
-    if (req.userRole !== "MANAGER") {
+    // Managers and admins can create tasks
+    if (!["MANAGER", "ADMIN"].includes(req.userRole)) {
       return res.status(403).json({
         success: false,
-        message: "Only managers can create tasks",
+        message: "Only managers and admins can create tasks",
       });
     }
 
@@ -103,12 +103,12 @@ async function createTaskController(req, res) {
     );
 
     //invalidating the cached task summary for this user and role since a new task has been created, or any task updated
-    await deleteCachedData(
-      `task-summary:MANAGER:${req.userId}:${req.userRole}`,
-    );
+    await deleteCachedData(`task-summary:MANAGER:${req.userId}`);
     await deleteCachedData(`task-summary:EMPLOYEE:${employeeId.trim()}`);
+    await deleteCachedData("task-summary:ADMIN:global");
     await deleteDashboardAnalyticsCache("MANAGER", req.userId);
     await deleteDashboardAnalyticsCache("EMPLOYEE", employeeId.trim());
+    await deleteDashboardAnalyticsCache("ADMIN", "global");
 
     console.log("Task created:", task);
 
@@ -144,6 +144,10 @@ async function createTaskController(req, res) {
 
 //controller for getting the tasks according to the user's role
 async function getTasksController(req, res) {
+  const { search, sortBy, overdue, status } = req.query;
+  const page = Math.max(1, Math.floor(Number(req.query.page) || 1));
+  const limit = 10;
+
   try {
     // getting the logged in user's ID and role from authentication
     const userId = req.userId;
@@ -151,14 +155,32 @@ async function getTasksController(req, res) {
 
     // fetching tasks according to the user's role
     const projectId = req.query.projectId;
-    const tasks = await getTasks(userId, userRole, projectId);
-    console.log({ userId, userRole, projectId });
+    const { tasks, totalTasks } = await getTasks(
+      userId,
+      userRole,
+      projectId,
+      search,
+      sortBy,
+      page,
+      limit,
+      overdue,
+      status,
+    );
+
+    const totalPages = Math.ceil(totalTasks / limit);
+    // console.log({ userId, userRole, projectId });
 
     //sending the fetched tasks to the client
     return res.status(200).json({
       success: true,
       count: tasks.length, // number of tasks returned
       tasks,
+      pagination: {
+        currentPage: page,
+        limit,
+        totalTasks,
+        totalPages,
+      },
     });
   } catch (error) {
     console.log("Get tasks error:", error);
@@ -307,7 +329,7 @@ async function updateTaskByIdController(req, res) {
 
     const existingTask = await getTaskById(id, req.userId, req.userRole);
 
-     if (!existingTask) {
+    if (!existingTask) {
       return res.status(400).json({
         success: false,
         message: "Task not found",
@@ -325,12 +347,14 @@ async function updateTaskByIdController(req, res) {
     }
 
     // Invalidate task summary caches only after the update succeeds
-    await deleteCachedData(`task-summary:MANAGER:${req.userRole}:${req.userId}`);
+    await deleteCachedData(`task-summary:MANAGER:${req.userId}`);
     await deleteCachedData(`task-summary:EMPLOYEE:${existingTask.userId}`);
     await deleteCachedData(`task-summary:EMPLOYEE:${updateTask.userId}`);
+    await deleteCachedData("task-summary:ADMIN:global");
     await deleteDashboardAnalyticsCache("MANAGER", req.userId);
     await deleteDashboardAnalyticsCache("EMPLOYEE", existingTask.userId);
     await deleteDashboardAnalyticsCache("EMPLOYEE", updateTask.userId);
+    await deleteDashboardAnalyticsCache("ADMIN", "global");
 
     return res.status(200).json({
       success: true,
@@ -349,11 +373,11 @@ async function updateTaskByIdController(req, res) {
 
 async function deleteTaskByIdController(req, res) {
   try {
-    // only managers can delete tasks
-    if (req.userRole !== "MANAGER") {
+    // Managers and admins can delete tasks
+    if (!["MANAGER", "ADMIN"].includes(req.userRole)) {
       return res.status(403).json({
         success: false,
-        message: "Only managers can delete task.",
+        message: "Only managers and admins can delete tasks.",
       });
     }
     console.log("user id:", req.userId);
@@ -373,14 +397,17 @@ async function deleteTaskByIdController(req, res) {
     }
 
     // Delete the task from the database
-    await deleteTaskById(id);
-    //Invalidate manager's task summary cache
-    await deleteCachedData(`task-summary:MANAGER:${req.userRole}:${req.userId}`);
+    const deletedTask = await deleteTaskById(id);
+    const managerId =
+      req.userRole === "ADMIN" ? deletedTask.project.managerId : req.userId;
+    await deleteCachedData(`task-summary:MANAGER:${managerId}`);
 
     //Invalidate the assigned employee's task summary cache
     await deleteCachedData(`task-summary:EMPLOYEE:${existingTask.userId}`);
-    await deleteDashboardAnalyticsCache("MANAGER", req.userId);
+    await deleteCachedData("task-summary:ADMIN:global");
+    await deleteDashboardAnalyticsCache("MANAGER", managerId);
     await deleteDashboardAnalyticsCache("EMPLOYEE", existingTask.userId);
+    await deleteDashboardAnalyticsCache("ADMIN", "global");
 
     return res.status(200).json({
       success: true,
@@ -414,7 +441,7 @@ async function updateTaskStatusController(req, res) {
     }
 
     //update status only if this task belogns to the logged-in employee
-    const updatedTask = await updateTaskStatus(id, req.userId, status);
+    const updatedTask = await updateTaskStatus(id, req.userId, req.userRole, status);
 
     //No matching task means it doesn't exist or isn't assigned to the logged-in employee
     if (!updatedTask) {
@@ -425,15 +452,22 @@ async function updateTaskStatusController(req, res) {
     }
     // task status has been updated successfully, now invalidating the cached task summary for this employee and manager since the status has changed
     // invalidate employee's task summary cache since the status has changed
-    await deleteCachedData(`task-summary:EMPLOYEE:${req.userId}`);
+    if (req.userRole === "EMPLOYEE") {
+      await deleteCachedData(`task-summary:EMPLOYEE:${req.userId}`);
+      await deleteDashboardAnalyticsCache("EMPLOYEE", req.userId);
+    }
 
-    //invalidate manager's task summary cache since the status has changed
-    await deleteCachedData(`task-summary:MANAGER:${updatedTask.project.createdById}`);
-    await deleteDashboardAnalyticsCache("EMPLOYEE", req.userId);
-    await deleteDashboardAnalyticsCache(
-      "MANAGER",
-      updatedTask.project.createdById,
-    );
+    if (updatedTask.project.managerId) {
+      await deleteCachedData(
+        `task-summary:MANAGER:${updatedTask.project.managerId}`,
+      );
+      await deleteDashboardAnalyticsCache(
+        "MANAGER",
+        updatedTask.project.managerId,
+      );
+    }
+    await deleteCachedData("task-summary:ADMIN:global");
+    await deleteDashboardAnalyticsCache("ADMIN", "global");
 
     return res.status(200).json({
       success: true,
@@ -442,6 +476,10 @@ async function updateTaskStatusController(req, res) {
     });
   } catch (error) {
     console.error("Error in updating task:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Failed to update task status",
+    });
   }
 }
 
@@ -453,7 +491,10 @@ async function getTaskSummaryController(req, res) {
     const userRole = req.userRole;
 
     // create a unique cache key based on userId and userRole
-    const cacheKey = `task-summary:${userRole}:${userId}`;
+    const cacheKey =
+      userRole === "ADMIN"
+        ? "task-summary:ADMIN:global"
+        : `task-summary:${userRole}:${userId}`;
 
     // check if the summary is already in redis or not
     const cachedCounts = await getCachedData(cacheKey);

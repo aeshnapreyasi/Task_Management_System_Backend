@@ -1,3 +1,5 @@
+require("dotenv").config();
+
 //importing app.js instance
 const app = require("./src/app");
 const redisClient = require("./src/config/redis");
