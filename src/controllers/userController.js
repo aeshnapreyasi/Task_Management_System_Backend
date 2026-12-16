@@ -3,61 +3,339 @@ const {
   registerUser,
   loginUser,
   getUserById,
+  getAllUsers,
+  getUserDetails,
+  updateUserbyAdmin,
+  deleteUserByAdmin,
+  getDeletedUsers,
+  restoreUserByAdmin,
+  hardDeleteUserByAdmin,
 } = require("../services/userService");
+const {
+  checkLoginLock,
+  recordFailedLogin,
+  resetLoginAttempts,
+} = require("../services/loginAttemptService");
 
-// Register controller
-async function register(req, res) {
-  const { name, email, password, role, invitationCode } = req.body;
+const { response } = require("express");
 
+//admin creates Manager and employee accounts
+async function createUserController(req, res) {
   try {
-    // first we have to validate the selected role 
-    if(!["MANAGER", "EMPLOYEE"].includes(role)){
+    const { name, email, password, role, managerIds = [] } = req.body;
+
+    if (!["MANAGER", "EMPLOYEE"].includes(role)) {
       return res.status(400).json({
-        message: "Please select a valid role!"
+        success: false,
+        message: "Invalid user role",
       });
     }
 
-    // now after this, we have to verify the role specefic fixed code
-    const expectedCode = 
-    role === "MANAGER"
-    ? process.env.MANAGER_SECRET_CODE
-    : process.env.EMPLOYEE_SECRET_CODE;
-
-    if(!invitationCode || invitationCode !== expectedCode) {
-      return res.status(400).json({
-        message: "Invalid invitation code!",
-      });
-    }
-
-    // now passint the role to the registration service
-    const newUser = await registerUser(name, email, password, role);
+    const user = await registerUser(name, email, password, role, managerIds);
 
     return res.status(201).json({
-      message: "Registration successful",
+      success: true,
+      message: "User created successfully",
       user: {
-        id: newUser.id,
-        name: newUser.name,
-        email: newUser.email,
-        role: newUser.role, 
+        id: user.id,
+        name: user.name,
+        email: user.email,
+        role: user.role,
       },
     });
   } catch (error) {
-    console.error("Registration error:", error);
+    return res.status(400).json({
+      success: false,
+      message: error.message,
+    });
+  }
+}
 
-    if (error.message === "Email is already registered.") {
-      return res.status(409).json({
+//controller to show all the user's detail to the admin
+async function getAllUsersController(req, res) {
+  try {
+    const users = await getAllUsers();
+
+    return res.status(200).json({
+      success: true,
+      users,
+    });
+  } catch (error) {
+    console.error("Error in getting users:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to fetch users",
+    });
+  }
+}
+
+//getDeletedUsersController
+async function getDeletedUsersController(req, res) {
+  try {
+    const users = await getDeletedUsers();
+
+    return res.status(200).json({
+      success: true,
+      users,
+    });
+  } catch (error) {
+    console.error("Error in getting deleted users:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to fetch deleted users",
+    });
+  }
+}
+
+// controller to restore the soft deleted data
+async function restoreUserByAdminController(req, res) {
+  try {
+    const { userId } = req.params;
+
+    console.log("Received userId:", userId);
+
+    const user = await restoreUserByAdmin(userId);
+
+    return res.status(200).json({
+      success: true,
+      message: "User restored successfully",
+      user,
+    });
+  } catch (error) {
+    console.error("Error in restoring user:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to restore user",
+    });
+  }
+}
+
+// adding permanent delete by the admin
+async function hardDeleteUserByAdminController(req, res) {
+  try {
+    const { userId } = req.params;
+
+    const user = await hardDeleteUserByAdmin(userId);
+
+    return res.status(200).json({
+      success: true,
+      message: "User is now permanently deleted",
+      user,
+    });
+  } catch (error) {
+    console.error("Error in permanently deleting user:", error);
+
+    if (error.message === "User not found.") {
+      return res.status(404).json({
+        success: false,
         message: error.message,
       });
     }
 
-    if (error.message === "Name, Email and password are required.") {
-      return res.status(400).json({
+    if (
+      error.message === "User must be soft-deleted first." ||
+      error.message.includes("associated projects")
+    ) {
+      return res.status(409).json({
+        success: false,
         message: error.message,
       });
     }
 
     return res.status(500).json({
-      message: "Internal server error",
+      success: false,
+      message: "Failed to permanently delete user",
+    });
+  }
+}
+
+async function getUserByIdController(req, res) {
+  try {
+    const user = await getUserById(req.params.id);
+
+    if (!user) {
+      return res.status(404).json({
+        success: false,
+        message: "User not found",
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      user,
+    });
+  } catch (error) {
+    console.error("Error fetching user:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to fetch user",
+    });
+  }
+}
+
+//controller to fetch the user detail by id, by the admin
+async function getUserDetailsController(req, res) {
+  try {
+    const { id } = req.params;
+
+    const user = await getUserDetails(id);
+
+    if (!user) {
+      return res.status(404).json({
+        success: false,
+        message: "User not found",
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      user,
+    });
+  } catch (error) {
+    console.error("Error in getting the user's details", error);
+
+    return res.status(505).json({
+      success: false,
+      message: "Failed to fetch user details",
+    });
+  }
+}
+
+//controller to update the user's details by the admin
+async function updateUserDetailbyAdminController(req, res) {
+  try {
+    const { id } = req.params;
+    const { name, email, role, managerIds = [], employeeIds = [] } = req.body;
+
+    if (!name || !email || !role) {
+      return res.status(400).json({
+        success: false,
+        message: "Name, email and role are required",
+      });
+    }
+
+    if (!["MANAGER", "EMPLOYEE"].includes(role)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid user role",
+      });
+    }
+
+    const user = await updateUserbyAdmin(
+      id,
+      name.trim(),
+      email.trim(),
+      role,
+      managerIds,
+      employeeIds,
+    );
+
+    return res.status(200).json({
+      success: true,
+      message: "User updated successfully",
+      user,
+    });
+  } catch (error) {
+    console.error("Update user error:", error);
+
+    if (error.message === "Email is already registered") {
+      return res.status(409).json({
+        success: false,
+        message: error.message,
+      });
+    }
+
+    if (
+      error.message === "At least one manager must be assigned." ||
+      error.message === "One or more invalid Manager IDs."
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: error.message,
+      });
+    }
+
+    if (error.code === "P2025") {
+      return res.status(404).json({
+        success: false,
+        message: "User not found",
+      });
+    }
+
+    if (error.code === "P2002") {
+      return res.status(409).json({
+        success: false,
+        message: "Email is already registered",
+      });
+    }
+    if (error.message === "Email is already registered") {
+      return res.status(409).json({
+        success: false,
+        message: error.message,
+      });
+    }
+
+    if (
+      error.message === "At least one manager must be assigned." ||
+      error.message === "One or more invalid Manager IDs."
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: error.message,
+      });
+    }
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to update user",
+    });
+  }
+}
+
+//controller to delete user by the admin
+async function deleteUserController(req, res) {
+  try {
+    const { id } = req.params;
+
+    // Prevent Admin from deleting their own account
+    if (id === req.userId) {
+      return res.status(400).json({
+        success: false,
+        message: "You cannot delete your own account.",
+      });
+    }
+
+    const user = await deleteUserByAdmin(id);
+
+    return res.status(200).json({
+      success: true,
+      message: "User deleted successfully",
+      user,
+    });
+  } catch (error) {
+    console.error("Delete user error:", error);
+
+    if (error.code === "P2025") {
+      return res.status(404).json({
+        success: false,
+        message: "User not found",
+      });
+    }
+
+    if (error.message.includes("associated projects")) {
+      return res.status(409).json({
+        success: false,
+        message: error.message,
+      });
+    }
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to delete user",
     });
   }
 }
@@ -68,21 +346,114 @@ function generateJWT(user) {
   if (!secret) {
     throw new Error("JWT_SECRET is not configured.");
   }
-  return jwt.sign(
-    { userId: user.id,
-      role:user.role,
-     },
-    secret, 
-    { expiresIn: "1h" });
+  return jwt.sign({ userId: user.id, role: user.role }, secret, {
+    expiresIn: "1h",
+  });
 }
 
 // Login controller
 
+// async function login(req, res) {
+//   const { email, password } = req.body;
+
+//   try {
+//     const user = await loginUser(email, password);
+
+//     if (!process.env.JWT_SECRET) {
+//       throw new Error("JWT_SECRET is not configured.");
+//     }
+
+//     const token = generateJWT(user);
+
+//     res.cookie("token", token, {
+//       httpOnly: true,
+//       secure: process.env.NODE_ENV === "production",
+//       sameSite: "strict",
+//       maxAge: 3600000,
+//     });
+
+//     return res.status(200).json({
+//       success: true,
+//       message: "Logged in successfully",
+//       user: {
+//         id: user.id,
+//         name: user.name,
+//         email: user.email,
+//         role: user.role,
+//       },
+//     });
+//   } catch (error) {
+//     console.error("Login error:", error);
+
+//     if (error.message === "Email and password are required.") {
+//       return res.status(400).json({
+//         message: error.message,
+//       });
+//     }
+
+//     if (error.message === "Invalid credentials.") {
+//       return res.status(401).json({
+//         message: error.message,
+//       });
+//     }
+
+//     return res.status(500).json({
+//       message: "Internal server error",
+//     });
+//   }
+// }
+
+//Login Controller
+
 async function login(req, res) {
   const { email, password } = req.body;
 
+  if (!email || !password) {
+    return res.status(400).json({
+      message: "Email and password are required.",
+    });
+  }
+
   try {
-    const user = await loginUser(email, password);
+    const normalizedEmail = email.trim().toLowerCase();
+
+    // 1. Check whether this account is locked
+    const lockStatus = await checkLoginLock(normalizedEmail);
+
+    if (lockStatus.isLocked) {
+      return res.status(429).json({
+        message: "Too many failed login attempts. Please try again later.",
+        remainingTime: lockStatus.remainingTime,
+      });
+    }
+
+    let user;
+
+    try {
+      // 2. Validate credentials
+      user = await loginUser(normalizedEmail, password);
+    } catch (error) {
+      if (error.message === "Invalid credentials.") {
+        // 3. Record failed attempt
+        const result = await recordFailedLogin(normalizedEmail);
+
+        if (result.locked) {
+          return res.status(429).json({
+            message: "Too many failed login attempts. Account locked for 10 minutes.",
+          });
+        }
+
+        return res.status(401).json({
+          message: "Invalid credentials.",
+          remainingAttempts: 3 - result.attempts,
+        });
+      }
+
+      throw error;
+    }
+
+    // 4. Reset attempts after successful login
+    await resetLoginAttempts(normalizedEmail);
 
     if (!process.env.JWT_SECRET) {
       throw new Error("JWT_SECRET is not configured.");
@@ -107,26 +478,16 @@ async function login(req, res) {
         role: user.role,
       },
     });
+
   } catch (error) {
     console.error("Login error:", error);
 
-    if (error.message === "Email and password are required.") {
-      return res.status(400).json({
-        message: error.message,
-      });
-    }
-
-    if (error.message === "Invalid credentials.") {
-      return res.status(401).json({
-        message: error.message,
-      });
-    }
-
     return res.status(500).json({
-      message: "Internal server error",
+      message: "Login service unavailable. Please try again later.",
     });
   }
 }
+
 
 async function currentUser(req, res) {
   try {
@@ -147,7 +508,8 @@ async function currentUser(req, res) {
   }
 }
 
-// applying log out controller function 
+// applying log out controller function if user have the token
+
 function logout(req, res) {
   res.clearCookie("token", {
     httpOnly: true,
@@ -161,8 +523,16 @@ function logout(req, res) {
 }
 
 module.exports = {
-  register,
   login,
   currentUser,
   logout,
+  createUserController,
+  getAllUsersController,
+  getDeletedUsersController,
+  restoreUserByAdminController,
+  getUserByIdController,
+  getUserDetailsController,
+  updateUserDetailbyAdminController,
+  deleteUserController,
+  hardDeleteUserByAdminController,
 };
