@@ -102,4 +102,11 @@ router.delete(
   userController.deleteUserController
 );
 
+router.patch(
+  "/users/:userId/unlock",
+  authenticateToken,
+  authorizeRole([Role.ADMIN]),
+  userController.unlockEmployeeAccount
+);
+
 module.exports = router;
