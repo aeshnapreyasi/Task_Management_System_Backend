@@ -1,4 +1,3 @@
-
 generator client {
   provider = "prisma-client-js"
 }
@@ -21,10 +20,11 @@ enum TaskPriority {
 }
 
 enum Role {
-  ADMIN 
+  ADMIN
   MANAGER
   EMPLOYEE
 }
+
 // Defines the possible statuses of a project
 enum ProjectStatus {
   PLANNED
@@ -32,17 +32,16 @@ enum ProjectStatus {
   COMPLETED
 }
 
-
 model User {
-  id           String   @id @default(uuid()) @db.Uuid
-  name         String   @db.VarChar(100)
-  email        String   @unique @db.VarChar(255)
-  passwordHash String   @db.Text
+  id           String @id @default(uuid()) @db.Uuid
+  name         String @db.VarChar(100)
+  email        String @unique @db.VarChar(255)
+  passwordHash String @db.Text
 
   role Role @default(EMPLOYEE)
 
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
   deletedAt DateTime?
 
   // Managers assigned to this employee
@@ -78,11 +77,12 @@ model ManagerEmployee {
 }
 
 model Project {
-  id          String   @id @default(uuid()) @db.Uuid
-  name        String   @db.VarChar(120)
-  description String?  @db.Text
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  id          String    @id @default(uuid()) @db.Uuid
+  name        String    @db.VarChar(120)
+  description String?   @db.Text
+  startDate   DateTime  @db.Date
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
   deletedAt   DateTime?
 
   // Temporarily optional for existing projects
@@ -117,7 +117,7 @@ model ProjectAssignment {
 
 model Task {
   id          String       @id @default(uuid()) @db.Uuid
-  userId      String?       @db.Uuid
+  userId      String?      @db.Uuid
   projectId   String       @db.Uuid
   title       String       @db.VarChar(200)
   description String?
@@ -129,13 +129,13 @@ model Task {
   completedById   String? @db.Uuid
   completedByName String? @db.VarChar(100)
 
-  createdAt   DateTime     @default(now())
-  updatedAt   DateTime     @updatedAt
-  deletedAt   DateTime?
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
 
-  user          User?    @relation("TaskAssignee", fields: [userId], references: [id], onDelete: SetNull)
-  completedBy   User?    @relation("TaskCompletedBy", fields: [completedById], references: [id], onDelete: SetNull)
-  project       Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  user        User?   @relation("TaskAssignee", fields: [userId], references: [id], onDelete: SetNull)
+  completedBy User?   @relation("TaskCompletedBy", fields: [completedById], references: [id], onDelete: SetNull)
+  project     Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
 
   @@index([userId])
   @@index([projectId])
