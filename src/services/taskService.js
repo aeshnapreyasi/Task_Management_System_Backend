@@ -19,11 +19,14 @@ async function syncProjectStatus(tx, projectId) {
   const inProgressTasks =
     taskStatusCounts.find((item) => item.status === "IN_PROGRESS")?._count
       ._all || 0;
+  const onHoldTasks =
+    taskStatusCounts.find((item) => item.status === "ON_HOLD")?._count
+      ._all || 0;
 
   const status =
     totalTasks > 0 && completedTasks === totalTasks
       ? "COMPLETED"
-      : completedTasks > 0 || inProgressTasks > 0
+      : completedTasks > 0 || inProgressTasks > 0 || onHoldTasks > 0
         ? "ACTIVE"
         : "PLANNED";
 
@@ -382,6 +385,155 @@ async function updateTaskStatus(taskId, userId, userRole, status) {
   });
 }
 
+async function addGeneralRemark(taskId, userId, userRole, remark) {
+  return prisma.$transaction(async (tx) => {
+    if (!["ADMIN", "MANAGER", "EMPLOYEE"].includes(userRole)) {
+      return null;
+    }
+
+    if (typeof remark !== "string" || remark.trim().length === 0) {
+      throw new Error("Remark is required");
+    }
+
+    const where =
+      userRole === "ADMIN"
+        ? { id: taskId, project: { is: { deletedAt: null } } }
+        : userRole === "MANAGER"
+          ? {
+              id: taskId,
+              project: { is: { managerId: userId, deletedAt: null } },
+            }
+          : {
+              id: taskId,
+              userId,
+              project: { is: { deletedAt: null } },
+            };
+
+    const task = await tx.task.findFirst({
+      where,
+      select: { id: true },
+    });
+
+    if (!task) {
+      return null;
+    }
+
+    return tx.taskUpdate.create({
+      data: {
+        taskId,
+        createdById: userId,
+        type: "GENERAL",
+        remark: remark.trim(),
+      },
+    });
+  });
+}
+
+async function putTaskOnHold(taskId, userId, userRole, reason) {
+  return prisma.$transaction(async (tx) => {
+    if (!["ADMIN", "MANAGER", "EMPLOYEE"].includes(userRole)) {
+      return null;
+    }
+
+    if (typeof reason !== "string" || reason.trim().length === 0) {
+      throw new Error("Hold reason is required");
+    }
+
+    const where =
+      userRole === "ADMIN"
+        ? { id: taskId, project: { is: { deletedAt: null } } }
+        : userRole === "MANAGER"
+          ? {
+              id: taskId,
+              project: { is: { managerId: userId, deletedAt: null } },
+            }
+          : {
+              id: taskId,
+              userId,
+              project: { is: { deletedAt: null } },
+            };
+
+    const task = await tx.task.findFirst({
+      where,
+      select: { id: true, projectId: true, status: true },
+    });
+
+    if (!task) {
+      return null;
+    }
+
+    if (task.status === "COMPLETED") {
+      throw new Error("Completed task cannot be put on hold");
+    }
+    if (task.status === "ON_HOLD") {
+      throw new Error("Task is already on hold.");
+    }
+
+    const updatedTask = await tx.task.update({
+      where: { id: taskId },
+      data: { status: "ON_HOLD" },
+    });
+
+    await tx.taskUpdate.create({
+      data: {
+        taskId,
+        createdById: userId,
+        type: "ON_HOLD",
+        remark: reason.trim(),
+      },
+    });
+
+    await syncProjectStatus(tx, task.projectId);
+    return updatedTask;
+  });
+}
+
+async function getTaskUpdates(taskId, userId, userRole) {
+  if (!["ADMIN", "MANAGER", "EMPLOYEE"].includes(userRole)) {
+    return null;
+  }
+
+  const where =
+    userRole === "ADMIN"
+      ? { id: taskId, project: { is: { deletedAt: null } } }
+      : userRole === "MANAGER"
+        ? {
+            id: taskId,
+            project: { is: { managerId: userId, deletedAt: null } },
+          }
+        : {
+            id: taskId,
+            userId,
+            project: { is: { deletedAt: null } },
+          };
+
+  const task = await prisma.task.findFirst({
+    where,
+    select: { id: true },
+  });
+
+  if (!task) {
+    return null;
+  }
+
+  return prisma.taskUpdate.findMany({
+    where: {
+      taskId,
+      type: { in: ["GENERAL", "ON_HOLD"] },
+    },
+    include: {
+      createdBy: {
+        select: {
+          id: true,
+          name: true,
+          role: true,
+        },
+      },
+    },
+    orderBy: { createdAt: "desc" },
+  });
+}
+
 async function deleteTaskById(taskId) {
   return prisma.$transaction(async (tx) => {
     const deletedTask = await tx.task.delete({
@@ -446,4 +598,7 @@ module.exports = {
   deleteTaskById,
   updateTaskStatus,
   getTaskCountByProject,
+  addGeneralRemark,
+  putTaskOnHold,
+  getTaskUpdates,
 };
