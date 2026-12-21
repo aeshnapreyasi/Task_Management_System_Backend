@@ -278,7 +278,7 @@ async function createProject(
     data: {
       name: normalizedName,
       description,
-      startDate: new Date(startDate),
+      startDate,
 
       creator: {
         connect: { id: userId },

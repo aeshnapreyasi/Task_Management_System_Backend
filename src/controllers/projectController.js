@@ -91,6 +91,27 @@ async function createProjectController(req, res) {
       });
     }
 
+    if (
+      typeof startDate !== "string" ||
+      !/^\d{4}-\d{2}-\d{2}$/.test(startDate)
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Start date is required",
+      });
+    }
+
+    const parsedStartDate = new Date(`${startDate}T00:00:00Z`);
+    if (
+      Number.isNaN(parsedStartDate.getTime()) ||
+      parsedStartDate.toISOString().slice(0, 10) !== startDate
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Start date must be a valid date",
+      });
+    }
+
     // Validate description if provided
     if (
       description !== undefined &&
@@ -172,7 +193,6 @@ async function createProjectController(req, res) {
       description?.trim() || null,
       uniqueEmployeeIds,
       managerId,
-      startDate,
     );
     console.log("Created Project Assignments:", project.assignments);
 
