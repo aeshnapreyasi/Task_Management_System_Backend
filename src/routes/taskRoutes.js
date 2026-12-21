@@ -21,6 +21,9 @@ const {
   deleteTaskByIdController,
   updateTaskStatusController,
   getTaskSummaryController,
+  addGeneralRemarkController,
+  putTaskOnHoldController,
+  getTaskUpdatesController,
 } = require("../controllers/taskController");
 
 //route to get tasks from the logged in user
@@ -65,7 +68,28 @@ router.put("/:id", authenticationToken, authorizeRole([Role.ADMIN, Role.MANAGER]
 router.delete("/:id", authenticationToken, authorizeRole([Role.ADMIN, Role.MANAGER]), deleteTaskByIdController);
 
 //api to allow the logged-in employees to update their assigned task status
-router.patch("/:id/status", authenticationToken, authorizeRole([Role.ADMIN, Role.EMPLOYEE]), updateTaskStatusController);
+router.patch("/:id/status", authenticationToken, authorizeRole([Role.ADMIN, Role.MANAGER, Role.EMPLOYEE]), updateTaskStatusController);
+
+router.post(
+  "/:id/remarks",
+  authenticationToken,
+  authorizeRole([Role.ADMIN, Role.MANAGER, Role.EMPLOYEE]),
+  addGeneralRemarkController
+);
+
+router.post(
+  "/:id/hold",
+  authenticationToken,
+  authorizeRole([Role.ADMIN, Role.MANAGER, Role.EMPLOYEE]),
+  putTaskOnHoldController
+);
+
+router.get(
+  "/:id/updates",
+  authenticationToken,
+  authorizeRole([Role.ADMIN, Role.MANAGER, Role.EMPLOYEE]),
+  getTaskUpdatesController
+);
 
 
 module.exports = router;

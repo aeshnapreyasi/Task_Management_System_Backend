@@ -11,6 +11,7 @@ enum TaskStatus {
   TODO
   IN_PROGRESS
   COMPLETED
+  ON_HOLD
 }
 
 enum TaskPriority {
@@ -30,6 +31,11 @@ enum ProjectStatus {
   PLANNED
   ACTIVE
   COMPLETED
+}
+
+enum TaskUpdateType {
+  GENERAL
+  ON_HOLD
 }
 
 model User {
@@ -52,13 +58,12 @@ model User {
 
   projectAssignments ProjectAssignment[]
 
-  tasks          Task[] @relation("TaskAssignee")
-  completedTasks Task[] @relation("TaskCompletedBy")
+  tasks          Task[]       @relation("TaskAssignee")
+  completedTasks Task[]       @relation("TaskCompletedBy")
+  taskUpdates    TaskUpdate[]
 
   createdProjects Project[] @relation("ProjectCreator")
   managedProjects Project[] @relation("ProjectManager")
-
-  passwordResetChallenge PasswordResetChallenge?
 }
 
 model ManagerEmployee {
@@ -137,6 +142,8 @@ model Task {
   completedBy User?   @relation("TaskCompletedBy", fields: [completedById], references: [id], onDelete: SetNull)
   project     Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
 
+  updates TaskUpdate[]
+
   @@index([userId])
   @@index([projectId])
   @@index([userId, status])
@@ -144,19 +151,17 @@ model Task {
   @@index([completedById])
 }
 
-model PasswordResetChallenge {
-  id                  String    @id @default(uuid()) @db.Uuid
-  userId              String    @unique @db.Uuid
-  otpHash             String?   @db.Text
-  otpExpiresAt        DateTime?
-  failedAttempts      Int       @default(0)
-  resendAvailableAt   DateTime
-  verifiedAt          DateTime?
-  resetTokenHash      String?   @unique @db.Text
-  resetTokenExpiresAt DateTime?
-  createdAt           DateTime  @default(now())
+model TaskUpdate {
+  id          String         @id @default(uuid()) @db.Uuid
+  taskId      String         @db.Uuid
+  createdById String         @db.Uuid
+  type        TaskUpdateType
+  remark      String         @db.Text
+  createdAt   DateTime       @default(now())
 
-  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  task      Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  createdBy User @relation(fields: [createdById], references: [id], onDelete: Restrict)
 
-  @@index([otpExpiresAt])
+  @@index([taskId, createdAt])
+  @@index([createdById])
 }
