@@ -183,6 +183,7 @@ async function createProjectController(req, res) {
       uniqueEmployeeIds,
       managerId,
       parsedStartDate,
+      startDate,
     );
     console.log("Created Project Assignments:", project.assignments);
 
