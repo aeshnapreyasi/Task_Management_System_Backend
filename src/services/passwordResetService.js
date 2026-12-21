@@ -4,14 +4,16 @@ const prisma = require("../config/database");
 const redisClient = require("../config/redis");
 const { sendPasswordResetOtp } = require("./emailService");
 
-const OTP_LIFETIME_MS = 5 * 60 * 1000;
-const OTP_RESEND_COOLDOWN_MS = 60 * 1000;
-const OTP_MAX_ATTEMPTS = 5;
-const RESET_TOKEN_LIFETIME_MS = 10 * 60 * 1000;
+const OTP_LIFETIME_SECONDS = 5 * 60; // 5 minutes
+const RESET_TOKEN_LIFETIME_SECONDS = 10 * 60; // 10 minutes
+const OTP_RESEND_COOLDOWN_SECONDS = 60; // 1 minute for resending OTP to prevent abuse
+
 const PASSWORD_REGEX =
   /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9\s])\S{8,}$/;
+
 const INVALID_OTP_MESSAGE =
   "This OTP is invalid or has expired. Request a new code.";
+
 const INVALID_RESET_TOKEN_MESSAGE =
   "The password reset authorization is invalid or has expired.";
 
@@ -25,16 +27,37 @@ function normalizeEmail(email) {
   return typeof email === "string" ? email.trim().toLowerCase() : "";
 }
 
-function hashResetToken(token) {
-  return crypto.createHash("sha256").update(token).digest("hex");
+function hashValue(value) {
+  return crypto.createHash("sha256").update(value).digest("hex");
 }
 
-function challengeKey(userId) {
-  return `password-reset:challenge:${userId}`;
+function getOtpKey(email) {
+  return `password-reset:otp:${hashValue(email)}`;
 }
 
-function resetTokenKey(tokenHash) {
-  return `password-reset:token:${tokenHash}`;
+function getOtpCooldownKey(email) {
+  return `password-reset:cooldown:${hashValue(email)}`;
+}
+
+function getResetTokenKey(token) {
+  return `password-reset:token:${hashValue(token)}`;
+}
+
+function checkRedisConnection() {
+  if (!redisClient.isReady) {
+    throw createError("Password reset service is unavailable.", 503);
+  }
+}
+
+async function reserveOtpCooldown(email) {
+  const cooldownKey = getOtpCooldownKey(email);
+
+  const result = await redisClient.set(cooldownKey, "1", {
+    EX: OTP_RESEND_COOLDOWN_SECONDS,
+    NX: true,
+  });
+
+  return result === "OK";
 }
 
 async function findActiveUser(email) {
@@ -47,22 +70,17 @@ async function findActiveUser(email) {
       email: { equals: email, mode: "insensitive" },
       deletedAt: null,
     },
-    select: { id: true, email: true },
+    select: {
+      id: true,
+      email: true,
+    },
   });
 }
 
-async function getChallenge(userId) {
-  const value = await redisClient.get(challengeKey(userId));
-  return value ? JSON.parse(value) : null;
-}
-
-async function saveChallenge(userId, challenge, ttlMs) {
-  await redisClient.set(challengeKey(userId), JSON.stringify(challenge), {
-    PX: ttlMs,
-  });
-}
-
+// STEP 1: Generate and send OTP
 async function issuePasswordResetOtp(email) {
+  checkRedisConnection();
+
   const normalizedEmail = normalizeEmail(email);
   const user = await findActiveUser(normalizedEmail);
 
@@ -70,49 +88,41 @@ async function issuePasswordResetOtp(email) {
     throw createError("This email address is not registered.", 404);
   }
 
-  const now = Date.now();
-  const existingChallenge = await getChallenge(user.id);
+  // Reserve the 60-second cooldown.
+  const cooldownReserved = await reserveOtpCooldown(normalizedEmail);
 
-  if (
-    existingChallenge &&
-    existingChallenge.resendAvailableAt > now
-  ) {
-    return;
+  if (!cooldownReserved) {
+    throw createError(
+      "Please wait 60 seconds before requesting another OTP.",
+      429,
+    );
   }
 
-  const otp = crypto.randomInt(100000, 1000000).toString();
-  const otpHash = await bcrypt.hash(otp, 10);
-
-  await saveChallenge(
-    user.id,
-    {
-      otpHash,
-      otpExpiresAt: now + OTP_LIFETIME_MS,
-      failedAttempts: 0,
-      resendAvailableAt: now + OTP_RESEND_COOLDOWN_MS,
-      verifiedAt: null,
-    },
-    RESET_TOKEN_LIFETIME_MS,
-  );
+  const otpKey = getOtpKey(normalizedEmail);
 
   try {
+    const otp = crypto.randomInt(100000, 1000000).toString();
+    const otpHash = await bcrypt.hash(otp, 10);
+
+    // Store the new hashed OTP for 5 minutes.
+    await redisClient.set(otpKey, otpHash, {
+      EX: OTP_LIFETIME_SECONDS,
+    });
+
+    // Send OTP to the user's email.
     await sendPasswordResetOtp(user.email, otp);
   } catch (error) {
-    const errorCode = error.code || error.cause?.code;
-    if (["EDNS", "ENOTFOUND", "EAI_AGAIN"].includes(errorCode)) {
-      console.error(
-        "Password reset email delivery failed: SMTP host DNS lookup failed. Verify SMTP_HOST and backend DNS connectivity.",
-      );
-    } else {
-      console.error(
-        "Password reset email delivery failed:",
-        errorCode || error.name,
-      );
-    }
+    // Remove OTP and release cooldown if something fails.
+    await redisClient.del([otpKey, getOtpCooldownKey(normalizedEmail)]);
+
+    throw error;
   }
 }
 
+// STEP 2: Verify OTP and generate reset token
 async function verifyPasswordResetOtp(email, submittedOtp) {
+  checkRedisConnection();
+
   const normalizedEmail = normalizeEmail(email);
   const user = await findActiveUser(normalizedEmail);
 
@@ -120,55 +130,41 @@ async function verifyPasswordResetOtp(email, submittedOtp) {
     throw createError(INVALID_OTP_MESSAGE);
   }
 
-  const challenge = await getChallenge(user.id);
-  const now = Date.now();
+  const otpKey = getOtpKey(normalizedEmail);
+  const storedOtpHash = await redisClient.get(otpKey);
 
-  if (
-    !challenge ||
-    !challenge.otpHash ||
-    challenge.otpExpiresAt <= now ||
-    challenge.failedAttempts >= OTP_MAX_ATTEMPTS ||
-    challenge.verifiedAt
-  ) {
+  if (!storedOtpHash) {
     throw createError(INVALID_OTP_MESSAGE);
   }
 
-  const isValidOtp = await bcrypt.compare(submittedOtp, challenge.otpHash);
+  const isValidOtp = await bcrypt.compare(submittedOtp, storedOtpHash);
 
   if (!isValidOtp) {
-    challenge.failedAttempts += 1;
-    await saveChallenge(
-      user.id,
-      challenge,
-      Math.max(challenge.otpExpiresAt - now, 1000),
-    );
     throw createError(INVALID_OTP_MESSAGE);
   }
 
+  // Generate a secure reset token.
   const resetToken = crypto.randomBytes(32).toString("hex");
-  const tokenHash = hashResetToken(resetToken);
-  const resetTokenExpiresAt = now + RESET_TOKEN_LIFETIME_MS;
+  const resetTokenKey = getResetTokenKey(resetToken);
 
-  await redisClient.set(resetTokenKey(tokenHash), user.id, {
-    PX: RESET_TOKEN_LIFETIME_MS,
+  // Store the token's hash as the Redis key and user ID as its value.
+  await redisClient.set(resetTokenKey, user.id, {
+    EX: RESET_TOKEN_LIFETIME_SECONDS,
   });
 
-  challenge.otpHash = null;
-  challenge.otpExpiresAt = null;
-  challenge.verifiedAt = now;
-  await saveChallenge(
-    user.id,
-    challenge,
-    RESET_TOKEN_LIFETIME_MS,
-  );
+  // OTP can no longer be used after successful verification.
+  await redisClient.del(otpKey);
 
   return {
     resetToken,
-    expiresIn: RESET_TOKEN_LIFETIME_MS / 1000,
+    expiresIn: RESET_TOKEN_LIFETIME_SECONDS,
   };
 }
 
+// STEP 3: Reset password using the reset token
 async function resetPassword(resetToken, newPassword) {
+  checkRedisConnection();
+
   if (
     typeof newPassword !== "string" ||
     !PASSWORD_REGEX.test(newPassword)
@@ -182,24 +178,40 @@ async function resetPassword(resetToken, newPassword) {
     throw createError(INVALID_RESET_TOKEN_MESSAGE);
   }
 
-  const tokenHash = hashResetToken(resetToken);
-  const userId = await redisClient.get(resetTokenKey(tokenHash));
+  const resetTokenKey = getResetTokenKey(resetToken);
+  const userId = await redisClient.get(resetTokenKey);
 
   if (!userId) {
+    throw createError(INVALID_RESET_TOKEN_MESSAGE);
+  }
+
+  const user = await prisma.user.findFirst({
+    where: {
+      id: userId,
+      deletedAt: null,
+    },
+    select: {
+      id: true,
+    },
+  });
+
+  if (!user) {
     throw createError(INVALID_RESET_TOKEN_MESSAGE);
   }
 
   const passwordHash = await bcrypt.hash(newPassword, 10);
 
   await prisma.user.update({
-    where: { id: userId },
-    data: { passwordHash },
+    where: {
+      id: userId,
+    },
+    data: {
+      passwordHash,
+    },
   });
 
-  await redisClient.del([
-    resetTokenKey(tokenHash),
-    challengeKey(userId),
-  ]);
+  // Delete reset token after successful password update.
+  await redisClient.del(resetTokenKey);
 }
 
 module.exports = {

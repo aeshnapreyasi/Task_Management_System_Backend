@@ -124,17 +124,6 @@ async function createProjectController(req, res) {
       });
     }
 
-    if (
-      typeof startDate !== "string" ||
-      !startDate.trim() ||
-      Number.isNaN(new Date(startDate).getTime())
-    ) {
-      return res.status(400).json({
-        success: false,
-        message: "A valid start date is required",
-      });
-    }
-
     // At least one employee must be selected
     if (
       !Array.isArray(employeeIds) ||
@@ -193,6 +182,7 @@ async function createProjectController(req, res) {
       description?.trim() || null,
       uniqueEmployeeIds,
       managerId,
+      parsedStartDate,
     );
     console.log("Created Project Assignments:", project.assignments);
 

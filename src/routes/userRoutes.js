@@ -4,11 +4,7 @@ const userController = require("../controllers/userController");
 const passwordResetController = require("../controllers/passwordResetController");
 const authenticateToken = require("../middleware/authenticateToken");
 const { loginIpLimiter } = require("../middleware/rateLimiter");
-const {
-  requestOtpLimiter,
-  verifyOtpLimiter,
-  resetPasswordLimiter,
-} = require("../middleware/passwordResetRateLimiter");
+
 const { Role } = require("@prisma/client");
 const authorizeRole = require("../middleware/authorizeRole");
 
@@ -17,24 +13,24 @@ router.post("/auth/logout", userController.logout);
 router.get("/auth/me", authenticateToken, userController.currentUser);
 router.post(
   "/auth/forgot-password",
-  requestOtpLimiter,
   passwordResetController.requestPasswordResetOtp,
 );
+
 router.post(
   "/auth/forgot-password/resend",
-  requestOtpLimiter,
   passwordResetController.requestPasswordResetOtp,
 );
+
 router.post(
   "/auth/forgot-password/verify",
-  verifyOtpLimiter,
-  passwordResetController.verifyPasswordResetOtpController,
+  passwordResetController.verifyOtpController,
 );
+
 router.post(
   "/auth/forgot-password/reset",
-  resetPasswordLimiter,
   passwordResetController.resetPasswordController,
 );
+
 router.post(
   "/users",
   authenticateToken,
