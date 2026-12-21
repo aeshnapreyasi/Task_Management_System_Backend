@@ -232,11 +232,11 @@ async function getTaskByIdController(req, res) {
 
 async function updateTaskByIdController(req, res) {
   try {
-    // Only manager is allowed to update the task details
-    if (req.userRole !== "MANAGER") {
+    // Managers and admins are allowed to update task details
+    if (!["ADMIN", "MANAGER"].includes(req.userRole)) {
       return res.status(403).json({
         success: false,
-        message: "Only managers can update tasks",
+        message: "Only managers and admins can update tasks",
       });
     }
 

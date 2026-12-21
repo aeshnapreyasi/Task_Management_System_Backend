@@ -68,7 +68,7 @@ router.put("/:id", authenticationToken, authorizeRole([Role.ADMIN, Role.MANAGER]
 router.delete("/:id", authenticationToken, authorizeRole([Role.ADMIN, Role.MANAGER]), deleteTaskByIdController);
 
 //api to allow the logged-in employees to update their assigned task status
-router.patch("/:id/status", authenticationToken, authorizeRole([Role.ADMIN, Role.EMPLOYEE]), updateTaskStatusController);
+router.patch("/:id/status", authenticationToken, authorizeRole([Role.ADMIN, Role.MANAGER, Role.EMPLOYEE]), updateTaskStatusController);
 
 router.post(
   "/:id/remarks",

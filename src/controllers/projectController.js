@@ -80,6 +80,7 @@ async function createProjectController(req, res) {
       description,
       employeeIds,
       managerId: selectedManagerId,
+      startDate,
     } = req.body;
 
     // Validate project name
@@ -99,6 +100,17 @@ async function createProjectController(req, res) {
       return res.status(400).json({
         success: false,
         message: "Description must be a string or null",
+      });
+    }
+
+    if (
+      typeof startDate !== "string" ||
+      !startDate.trim() ||
+      Number.isNaN(new Date(startDate).getTime())
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "A valid start date is required",
       });
     }
 
@@ -160,6 +172,7 @@ async function createProjectController(req, res) {
       description?.trim() || null,
       uniqueEmployeeIds,
       managerId,
+      startDate,
     );
     console.log("Created Project Assignments:", project.assignments);
 
