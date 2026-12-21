@@ -80,6 +80,7 @@ async function createProjectController(req, res) {
       description,
       employeeIds,
       managerId: selectedManagerId,
+      startDate,
     } = req.body;
 
     // Validate project name
@@ -87,6 +88,27 @@ async function createProjectController(req, res) {
       return res.status(400).json({
         success: false,
         message: "Project name is required",
+      });
+    }
+
+    if (
+      typeof startDate !== "string" ||
+      !/^\d{4}-\d{2}-\d{2}$/.test(startDate)
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Start date is required",
+      });
+    }
+
+    const parsedStartDate = new Date(`${startDate}T00:00:00Z`);
+    if (
+      Number.isNaN(parsedStartDate.getTime()) ||
+      parsedStartDate.toISOString().slice(0, 10) !== startDate
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Start date must be a valid date",
       });
     }
 
@@ -99,6 +121,17 @@ async function createProjectController(req, res) {
       return res.status(400).json({
         success: false,
         message: "Description must be a string or null",
+      });
+    }
+
+    if (
+      typeof startDate !== "string" ||
+      !startDate.trim() ||
+      Number.isNaN(new Date(startDate).getTime())
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "A valid start date is required",
       });
     }
 

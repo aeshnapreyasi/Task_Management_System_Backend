@@ -1,4 +1,3 @@
-
 const crypto = require("crypto");
 const bcrypt = require("bcrypt");
 const prisma = require("../config/database");
@@ -35,7 +34,8 @@ function hashValue(value) {
 function getOtpKey(email) {
   return `password-reset:otp:${hashValue(email)}`;
 }
-function getOtpCooldownKey(email) { // it maintains the cooldown period for OTP requests
+
+function getOtpCooldownKey(email) {
   return `password-reset:cooldown:${hashValue(email)}`;
 }
 
@@ -52,12 +52,12 @@ function checkRedisConnection() {
 async function reserveOtpCooldown(email) {
   const cooldownKey = getOtpCooldownKey(email);
 
-  const result = await redisClient.set(cooldownKey, "1", { 
-    EX: OTP_RESEND_COOLDOWN_SECONDS, // key will expire after the cooldown period
-    NX: true, // redis key will only be set if it does not already exists
+  const result = await redisClient.set(cooldownKey, "1", {
+    EX: OTP_RESEND_COOLDOWN_SECONDS,
+    NX: true,
   });
 
-  return result === "OK"; //returns true if the cooldown was successfully set, false if it already exists 
+  return result === "OK";
 }
 
 async function findActiveUser(email) {
@@ -84,9 +84,8 @@ async function issuePasswordResetOtp(email) {
   const normalizedEmail = normalizeEmail(email);
   const user = await findActiveUser(normalizedEmail);
 
-
   if (!user) {
-    return;
+    throw createError("This email address is not registered.", 404);
   }
 
   // Reserve the 60-second cooldown.
@@ -114,7 +113,7 @@ async function issuePasswordResetOtp(email) {
     await sendPasswordResetOtp(user.email, otp);
   } catch (error) {
     // Remove OTP and release cooldown if something fails.
-    await redisClient.del(getOtpCooldownKey(normalizedEmail));
+    await redisClient.del([otpKey, getOtpCooldownKey(normalizedEmail)]);
 
     throw error;
   }

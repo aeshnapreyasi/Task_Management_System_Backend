@@ -1,4 +1,5 @@
 const jwt = require("jsonwebtoken");
+const prisma = require("../config/database");
 const {
   registerUser,
   loginUser,
@@ -55,10 +56,27 @@ async function createUserController(req, res) {
 async function getAllUsersController(req, res) {
   try {
     const users = await getAllUsers();
+    const usersWithLoginStatus = await Promise.all(
+      users.map(async (user) => {
+        const role = String(user.role).trim().toUpperCase();
+        if (role !== "EMPLOYEE") {
+          return {
+            ...user,
+            loginStatus: "Active",
+          };
+        }
+
+        const lockStatus = await checkLoginLock(user.email, role);
+        return {
+          ...user,
+          loginStatus: lockStatus.isLocked ? "Locked" : "Active",
+        };
+      }),
+    );
 
     return res.status(200).json({
       success: true,
-      users,
+      users: usersWithLoginStatus,
     });
   } catch (error) {
     console.error("Error in getting users:", error);
@@ -189,6 +207,11 @@ async function getUserDetailsController(req, res) {
         success: false,
         message: "User not found",
       });
+    }
+
+    if (user.role === "EMPLOYEE") {
+      const lockStatus = await checkLoginLock(user.email, user.role);
+      user.loginStatus = lockStatus.isLocked ? "Locked" : "Active";
     }
 
     return res.status(200).json({
@@ -417,10 +440,54 @@ async function login(req, res) {
   try {
     const normalizedEmail = email.trim().toLowerCase();
 
+    let existingUser = await prisma.user.findUnique({
+      where: { email: normalizedEmail },
+      select: {
+        role: true,
+        deletedAt: true,
+      },
+    });
+
+    if (!existingUser && typeof prisma.user.findFirst === "function") {
+      existingUser = await prisma.user.findFirst({
+        where: {
+          email: {
+            equals: normalizedEmail,
+            mode: "insensitive",
+          },
+        },
+        select: {
+          role: true,
+          deletedAt: true,
+        },
+      });
+    }
+
+    const role =
+      existingUser && !existingUser.deletedAt
+        ? String(existingUser.role).trim().toUpperCase()
+        : null;
+
     // 1. Check whether this account is locked
-    const lockStatus = await checkLoginLock(normalizedEmail);
+    const lockStatus = await checkLoginLock(normalizedEmail, role);
+
+    // if (lockStatus.isLocked) {
+    //   return res.status(429).json({
+    //     message: "Too many failed login attempts. Please try again later.",
+    //     remainingTime: lockStatus.remainingTime,
+    //   });
+    // }
 
     if (lockStatus.isLocked) {
+      // employee lock requires manual admin unlock
+      if (lockStatus.remainingTime === null) {
+        return res.status(423).json({
+          message:
+            "Your account is locked. Please contact your administrator to unlock it.",
+        });
+      }
+
+      // admin and manager locks expire automatically
       return res.status(429).json({
         message: "Too many failed login attempts. Please try again later.",
         remainingTime: lockStatus.remainingTime,
@@ -434,12 +501,19 @@ async function login(req, res) {
       user = await loginUser(normalizedEmail, password);
     } catch (error) {
       if (error.message === "Invalid credentials.") {
-        // 3. Record failed attempt
-        const result = await recordFailedLogin(normalizedEmail);
-
+        // record failed attempt based on the user's role
+        const result = await recordFailedLogin(normalizedEmail, role);
         if (result.locked) {
+          if (role === "EMPLOYEE") {
+            return res.status(423).json({
+              message:
+                "Your account is locked. Please contact your administrator.",
+            });
+          }
+
           return res.status(429).json({
-            message: "Too many failed login attempts. Account locked for 10 minutes.",
+            message:
+              "Too many failed login attempts. Account locked for 10 minutes.",
           });
         }
 
@@ -478,7 +552,6 @@ async function login(req, res) {
         role: user.role,
       },
     });
-
   } catch (error) {
     console.error("Login error:", error);
 
@@ -487,7 +560,6 @@ async function login(req, res) {
     });
   }
 }
-
 
 async function currentUser(req, res) {
   try {
@@ -522,10 +594,52 @@ function logout(req, res) {
   });
 }
 
+//controller to unlock employee account by the admin
+async function unlockEmployeeAccount(req, res) {
+  try {
+    const { userId } = req.params;
+
+    const employee = await prisma.user.findUnique({
+      where: { id: userId },
+      select: {
+        id: true,
+        email: true,
+        role: true,
+      },
+    });
+
+    if (!employee) {
+      return res.status(404).json({
+        message: "User not found.",
+      });
+    }
+
+    if (employee.role !== "EMPLOYEE") {
+      return res.status(400).json({
+        message: "Only employee accounts can be unlocked.",
+      });
+    }
+
+    await resetLoginAttempts(employee.email);
+
+    return res.status(200).json({
+      success: true,
+      message: "Employee account unlocked successfully.",
+    });
+  } catch (error) {
+    console.error("Unlock employee error:", error);
+
+    return res.status(500).json({
+      message: "Unable to unlock employee account.",
+    });
+  }
+}
+
 module.exports = {
   login,
   currentUser,
   logout,
+  unlockEmployeeAccount,
   createUserController,
   getAllUsersController,
   getDeletedUsersController,

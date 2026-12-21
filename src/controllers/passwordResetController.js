@@ -4,7 +4,7 @@ const {
   resetPassword,
 } = require("../services/passwordResetService");
 
-const GENERIC_OTP_MESSAGE = "A password reset OTP has been sent to your email.";
+const OTP_SENT_MESSAGE = "A password reset code has been sent.";
 
 //step 1: request otp
 async function requestPasswordResetOtp(req, res) {
@@ -23,10 +23,10 @@ async function requestPasswordResetOtp(req, res) {
 
     return res.status(200).json({
       success: true,
-      message: GENERIC_OTP_MESSAGE,
+      message: OTP_SENT_MESSAGE,
     });
-  } catch(error) {
-    if(error.statusCode) {
+  } catch (error) {
+    if (error.statusCode) {
       return res.status(error.statusCode).json({
         success: false,
         message: error.message,

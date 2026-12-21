@@ -23,6 +23,7 @@ CREATE TABLE "Project" (
     "userId" UUID NOT NULL,
     "name" VARCHAR(120) NOT NULL,
     "description" TEXT,
+    "startDate" TIMESTAMP(3) NOT NULL,
     "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updatedAt" TIMESTAMP(3) NOT NULL,
 
