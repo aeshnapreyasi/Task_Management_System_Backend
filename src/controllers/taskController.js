@@ -6,6 +6,9 @@ const {
   deleteTaskById,
   updateTaskStatus,
   getTaskCountByProject,
+  addGeneralRemark,
+  putTaskOnHold,
+  getTaskUpdates,
 } = require("../services/taskService");
 const {
   getCachedData,
@@ -229,11 +232,11 @@ async function getTaskByIdController(req, res) {
 
 async function updateTaskByIdController(req, res) {
   try {
-    // Only manager is allowed to update the task details
-    if (req.userRole !== "MANAGER") {
+    // Managers and admins are allowed to update task details
+    if (!["ADMIN", "MANAGER"].includes(req.userRole)) {
       return res.status(403).json({
         success: false,
-        message: "Only managers can update tasks",
+        message: "Only managers and admins can update tasks",
       });
     }
 
@@ -528,6 +531,107 @@ async function getTaskSummaryController(req, res) {
     });
   }
 }
+
+async function addGeneralRemarkController(req, res) {
+  try {
+    const { id } = req.params;
+    const { remark } = req.body;
+
+    if (typeof remark !== "string" || !remark.trim()) {
+      return res.status(400).json({
+        success: false,
+        message: "Remark is required",
+      });
+    }
+
+    const taskUpdate = await addGeneralRemark(
+      id,
+      req.userId,
+      req.userRole,
+      remark,
+    );
+
+    if (!taskUpdate) {
+      return res.status(404).json({
+        success: false,
+        message: "Task not found or not accessible",
+      });
+    }
+
+    return res.status(201).json({
+      success: true,
+      message: "General remark added successfully",
+      taskUpdate,
+    });
+  } catch (error) {
+    console.error("Add general remark error:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Failed to add general remark",
+    });
+  }
+}
+
+async function putTaskOnHoldController(req, res) {
+  try {
+    const { id } = req.params;
+    const { reason } = req.body;
+
+    if (typeof reason !== "string" || !reason.trim()) {
+      return res.status(400).json({
+        success: false,
+        message: "Hold reason is required",
+      });
+    }
+
+    const task = await putTaskOnHold(id, req.userId, req.userRole, reason);
+
+    if (!task) {
+      return res.status(404).json({
+        success: false,
+        message: "Task not found or not accessible",
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: "Task put on hold successfully",
+      task,
+    });
+  } catch (error) {
+    console.error("Put task on hold error:", error);
+    return res.status(500).json({
+      success: false,
+      message: error.message || "Failed to put task on hold",
+    });
+  }
+}
+
+async function getTaskUpdatesController(req, res) {
+  try {
+    const { id } = req.params;
+    const updates = await getTaskUpdates(id, req.userId, req.userRole);
+
+    if (!updates) {
+      return res.status(404).json({
+        success: false,
+        message: "Task not found or not accessible",
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      updates,
+    });
+  } catch (error) {
+    console.error("Get task updates error:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Failed to fetch task updates",
+    });
+  }
+}
+
 module.exports = {
   createTaskController,
   getTasksController,
@@ -536,4 +640,7 @@ module.exports = {
   deleteTaskByIdController,
   updateTaskStatusController,
   getTaskSummaryController,
+  addGeneralRemarkController,
+  putTaskOnHoldController,
+  getTaskUpdatesController,
 };

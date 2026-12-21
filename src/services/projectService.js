@@ -224,6 +224,7 @@ async function createProject(
   description,
   employeeIds = [],
   managerId,
+  startDate,
 ) {
   const uniqueEmployeeIds = [...new Set(employeeIds)];
   const normalizedName = name.trim();
@@ -277,6 +278,7 @@ async function createProject(
     data: {
       name: normalizedName,
       description,
+      startDate: new Date(startDate),
 
       creator: {
         connect: { id: userId },

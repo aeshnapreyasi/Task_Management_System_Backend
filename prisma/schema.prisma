@@ -1,4 +1,3 @@
-
 generator client {
   provider = "prisma-client-js"
 }
@@ -12,6 +11,7 @@ enum TaskStatus {
   TODO
   IN_PROGRESS
   COMPLETED
+  ON_HOLD
 }
 
 enum TaskPriority {
@@ -21,10 +21,11 @@ enum TaskPriority {
 }
 
 enum Role {
-  ADMIN 
+  ADMIN
   MANAGER
   EMPLOYEE
 }
+
 // Defines the possible statuses of a project
 enum ProjectStatus {
   PLANNED
@@ -32,17 +33,21 @@ enum ProjectStatus {
   COMPLETED
 }
 
+enum TaskUpdateType {
+  GENERAL
+  ON_HOLD
+}
 
 model User {
-  id           String   @id @default(uuid()) @db.Uuid
-  name         String   @db.VarChar(100)
-  email        String   @unique @db.VarChar(255)
-  passwordHash String   @db.Text
+  id           String @id @default(uuid()) @db.Uuid
+  name         String @db.VarChar(100)
+  email        String @unique @db.VarChar(255)
+  passwordHash String @db.Text
 
   role Role @default(EMPLOYEE)
 
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
   deletedAt DateTime?
 
   // Managers assigned to this employee
@@ -53,13 +58,12 @@ model User {
 
   projectAssignments ProjectAssignment[]
 
-  tasks          Task[] @relation("TaskAssignee")
-  completedTasks Task[] @relation("TaskCompletedBy")
+  tasks          Task[]       @relation("TaskAssignee")
+  completedTasks Task[]       @relation("TaskCompletedBy")
+  taskUpdates    TaskUpdate[]
 
   createdProjects Project[] @relation("ProjectCreator")
   managedProjects Project[] @relation("ProjectManager")
-
-  passwordResetChallenge PasswordResetChallenge?
 }
 
 model ManagerEmployee {
@@ -78,11 +82,12 @@ model ManagerEmployee {
 }
 
 model Project {
-  id          String   @id @default(uuid()) @db.Uuid
-  name        String   @db.VarChar(120)
-  description String?  @db.Text
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  id          String    @id @default(uuid()) @db.Uuid
+  name        String    @db.VarChar(120)
+  description String?   @db.Text
+  startDate   DateTime  @db.Timestamp(3)
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
   deletedAt   DateTime?
 
   // Temporarily optional for existing projects
@@ -117,7 +122,7 @@ model ProjectAssignment {
 
 model Task {
   id          String       @id @default(uuid()) @db.Uuid
-  userId      String?       @db.Uuid
+  userId      String?      @db.Uuid
   projectId   String       @db.Uuid
   title       String       @db.VarChar(200)
   description String?
@@ -129,13 +134,15 @@ model Task {
   completedById   String? @db.Uuid
   completedByName String? @db.VarChar(100)
 
-  createdAt   DateTime     @default(now())
-  updatedAt   DateTime     @updatedAt
-  deletedAt   DateTime?
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
 
-  user          User?    @relation("TaskAssignee", fields: [userId], references: [id], onDelete: SetNull)
-  completedBy   User?    @relation("TaskCompletedBy", fields: [completedById], references: [id], onDelete: SetNull)
-  project       Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  user        User?   @relation("TaskAssignee", fields: [userId], references: [id], onDelete: SetNull)
+  completedBy User?   @relation("TaskCompletedBy", fields: [completedById], references: [id], onDelete: SetNull)
+  project     Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  updates TaskUpdate[]
 
   @@index([userId])
   @@index([projectId])
@@ -144,19 +151,17 @@ model Task {
   @@index([completedById])
 }
 
-model PasswordResetChallenge {
-  id                  String    @id @default(uuid()) @db.Uuid
-  userId              String    @unique @db.Uuid
-  otpHash             String?   @db.Text
-  otpExpiresAt        DateTime?
-  failedAttempts      Int       @default(0)
-  resendAvailableAt   DateTime
-  verifiedAt          DateTime?
-  resetTokenHash      String?   @unique @db.Text
-  resetTokenExpiresAt DateTime?
-  createdAt           DateTime  @default(now())
+model TaskUpdate {
+  id          String         @id @default(uuid()) @db.Uuid
+  taskId      String         @db.Uuid
+  createdById String         @db.Uuid
+  type        TaskUpdateType
+  remark      String         @db.Text
+  createdAt   DateTime       @default(now())
 
-  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  task      Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  createdBy User @relation(fields: [createdById], references: [id], onDelete: Restrict)
 
-  @@index([otpExpiresAt])
+  @@index([taskId, createdAt])
+  @@index([createdById])
 }

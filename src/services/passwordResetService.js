@@ -1,6 +1,7 @@
 const crypto = require("crypto");
 const bcrypt = require("bcrypt");
 const prisma = require("../config/database");
+const redisClient = require("../config/redis");
 const { sendPasswordResetOtp } = require("./emailService");
 
 const OTP_LIFETIME_MS = 5 * 60 * 1000;
@@ -28,6 +29,14 @@ function hashResetToken(token) {
   return crypto.createHash("sha256").update(token).digest("hex");
 }
 
+function challengeKey(userId) {
+  return `password-reset:challenge:${userId}`;
+}
+
+function resetTokenKey(tokenHash) {
+  return `password-reset:token:${tokenHash}`;
+}
+
 async function findActiveUser(email) {
   if (!email) {
     return null;
@@ -42,62 +51,49 @@ async function findActiveUser(email) {
   });
 }
 
+async function getChallenge(userId) {
+  const value = await redisClient.get(challengeKey(userId));
+  return value ? JSON.parse(value) : null;
+}
+
+async function saveChallenge(userId, challenge, ttlMs) {
+  await redisClient.set(challengeKey(userId), JSON.stringify(challenge), {
+    PX: ttlMs,
+  });
+}
+
 async function issuePasswordResetOtp(email) {
   const normalizedEmail = normalizeEmail(email);
   const user = await findActiveUser(normalizedEmail);
 
   if (!user) {
-    return;
+    throw createError("This email address is not registered.", 404);
   }
 
-  const now = new Date();
-  const existingChallenge = await prisma.passwordResetChallenge.findUnique({
-    where: { userId: user.id },
-  });
+  const now = Date.now();
+  const existingChallenge = await getChallenge(user.id);
 
   if (
     existingChallenge &&
-    existingChallenge.resendAvailableAt.getTime() > now.getTime()
+    existingChallenge.resendAvailableAt > now
   ) {
     return;
   }
 
   const otp = crypto.randomInt(100000, 1000000).toString();
   const otpHash = await bcrypt.hash(otp, 10);
-  const challengeData = {
-    otpHash,
-    otpExpiresAt: new Date(now.getTime() + OTP_LIFETIME_MS),
-    failedAttempts: 0,
-    resendAvailableAt: new Date(now.getTime() + OTP_RESEND_COOLDOWN_MS),
-    verifiedAt: null,
-    resetTokenHash: null,
-    resetTokenExpiresAt: null,
-  };
 
-  if (existingChallenge) {
-    const updated = await prisma.passwordResetChallenge.updateMany({
-      where: {
-        userId: user.id,
-        resendAvailableAt: { lte: now },
-      },
-      data: challengeData,
-    });
-
-    if (updated.count !== 1) {
-      return;
-    }
-  } else {
-    try {
-      await prisma.passwordResetChallenge.create({
-        data: { userId: user.id, ...challengeData },
-      });
-    } catch (error) {
-      if (error.code === "P2002") {
-        return;
-      }
-      throw error;
-    }
-  }
+  await saveChallenge(
+    user.id,
+    {
+      otpHash,
+      otpExpiresAt: now + OTP_LIFETIME_MS,
+      failedAttempts: 0,
+      resendAvailableAt: now + OTP_RESEND_COOLDOWN_MS,
+      verifiedAt: null,
+    },
+    RESET_TOKEN_LIFETIME_MS,
+  );
 
   try {
     await sendPasswordResetOtp(user.email, otp);
@@ -124,15 +120,12 @@ async function verifyPasswordResetOtp(email, submittedOtp) {
     throw createError(INVALID_OTP_MESSAGE);
   }
 
-  const challenge = await prisma.passwordResetChallenge.findUnique({
-    where: { userId: user.id },
-  });
-  const now = new Date();
+  const challenge = await getChallenge(user.id);
+  const now = Date.now();
 
   if (
     !challenge ||
     !challenge.otpHash ||
-    !challenge.otpExpiresAt ||
     challenge.otpExpiresAt <= now ||
     challenge.failedAttempts >= OTP_MAX_ATTEMPTS ||
     challenge.verifiedAt
@@ -143,64 +136,31 @@ async function verifyPasswordResetOtp(email, submittedOtp) {
   const isValidOtp = await bcrypt.compare(submittedOtp, challenge.otpHash);
 
   if (!isValidOtp) {
-    const attempt = await prisma.passwordResetChallenge.updateMany({
-      where: {
-        id: challenge.id,
-        otpHash: challenge.otpHash,
-        otpExpiresAt: { gt: now },
-        failedAttempts: { lt: OTP_MAX_ATTEMPTS },
-        verifiedAt: null,
-      },
-      data: { failedAttempts: { increment: 1 } },
-    });
-
-    if (attempt.count !== 1) {
-      throw createError(INVALID_OTP_MESSAGE);
-    }
-
-    const updatedChallenge =
-      await prisma.passwordResetChallenge.findUnique({
-        where: { id: challenge.id },
-        select: { failedAttempts: true },
-      });
-
-    if (updatedChallenge?.failedAttempts >= OTP_MAX_ATTEMPTS) {
-      await prisma.passwordResetChallenge.updateMany({
-        where: {
-          id: challenge.id,
-          otpHash: challenge.otpHash,
-        },
-        data: { otpHash: null, otpExpiresAt: null },
-      });
-    }
-
+    challenge.failedAttempts += 1;
+    await saveChallenge(
+      user.id,
+      challenge,
+      Math.max(challenge.otpExpiresAt - now, 1000),
+    );
     throw createError(INVALID_OTP_MESSAGE);
   }
 
   const resetToken = crypto.randomBytes(32).toString("hex");
-  const resetTokenExpiresAt = new Date(
-    now.getTime() + RESET_TOKEN_LIFETIME_MS,
-  );
-  const consumedOtp = await prisma.passwordResetChallenge.updateMany({
-    where: {
-      id: challenge.id,
-      otpHash: challenge.otpHash,
-      otpExpiresAt: { gt: now },
-      failedAttempts: { lt: OTP_MAX_ATTEMPTS },
-      verifiedAt: null,
-    },
-    data: {
-      otpHash: null,
-      otpExpiresAt: null,
-      verifiedAt: now,
-      resetTokenHash: hashResetToken(resetToken),
-      resetTokenExpiresAt,
-    },
+  const tokenHash = hashResetToken(resetToken);
+  const resetTokenExpiresAt = now + RESET_TOKEN_LIFETIME_MS;
+
+  await redisClient.set(resetTokenKey(tokenHash), user.id, {
+    PX: RESET_TOKEN_LIFETIME_MS,
   });
 
-  if (consumedOtp.count !== 1) {
-    throw createError(INVALID_OTP_MESSAGE);
-  }
+  challenge.otpHash = null;
+  challenge.otpExpiresAt = null;
+  challenge.verifiedAt = now;
+  await saveChallenge(
+    user.id,
+    challenge,
+    RESET_TOKEN_LIFETIME_MS,
+  );
 
   return {
     resetToken,
@@ -223,42 +183,23 @@ async function resetPassword(resetToken, newPassword) {
   }
 
   const tokenHash = hashResetToken(resetToken);
-  const now = new Date();
-  const challenge = await prisma.passwordResetChallenge.findFirst({
-    where: {
-      resetTokenHash: tokenHash,
-      resetTokenExpiresAt: { gt: now },
-      verifiedAt: { not: null },
-      user: { is: { deletedAt: null } },
-    },
-    select: { id: true, userId: true },
-  });
+  const userId = await redisClient.get(resetTokenKey(tokenHash));
 
-  if (!challenge) {
+  if (!userId) {
     throw createError(INVALID_RESET_TOKEN_MESSAGE);
   }
 
   const passwordHash = await bcrypt.hash(newPassword, 10);
 
-  await prisma.$transaction(async (transaction) => {
-    const consumedToken =
-      await transaction.passwordResetChallenge.deleteMany({
-        where: {
-          id: challenge.id,
-          resetTokenHash: tokenHash,
-          resetTokenExpiresAt: { gt: new Date() },
-        },
-      });
-
-    if (consumedToken.count !== 1) {
-      throw createError(INVALID_RESET_TOKEN_MESSAGE);
-    }
-
-    await transaction.user.update({
-      where: { id: challenge.userId },
-      data: { passwordHash },
-    });
+  await prisma.user.update({
+    where: { id: userId },
+    data: { passwordHash },
   });
+
+  await redisClient.del([
+    resetTokenKey(tokenHash),
+    challengeKey(userId),
+  ]);
 }
 
 module.exports = {
